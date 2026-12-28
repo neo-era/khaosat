@@ -4,6 +4,7 @@
 //   const tk = require('./taikhoan-client').createClient({ app: 'kehoach', keyFile: '/run/secrets/acc_app_kehoach_key' });
 //   const r = await tk.login(ten, matKhau, { ip: req.ip });   // { status:'ok', token, user } | must_change_password | lỗi
 //   const me = await tk.whoami(token);                          // null nếu phiên hết hạn / bị thu hồi
+//   const st = await tk.userStatus('nv.a');                     // { status:'ok'|'locked'|'no_access'|'not_found'|'must_change', vai_tro }
 //   location: tk.loginUrl('https://kehoach.lavipco.com/vao')   // trang đăng nhập chung → quay về ?ma=… → tk.exchange(ma)
 'use strict';
 const fs = require('fs');
@@ -39,8 +40,16 @@ function createClient(opts) {
     if (code === 401 || code === 403) return null;
     throw new TaiKhoanError(j.status || 'error', j.message || 'Máy chủ tài khoản lỗi', code);
   }
+  // Trạng thái hiện tại của 1 người Ở APP NÀY (không cần token của họ) — dùng cho liên kết/uỷ quyền do người đó cấp:
+  // { status: 'ok'|'locked'|'no_access'|'not_found'|'must_change', vai_tro }. Lỗi khoá app / quá tần suất / mạng → ném TaiKhoanError
+  // (app tự quyết định dự phòng; đừng coi lỗi là 'ok').
+  async function userStatus(ten) {
+    const { code, j } = await post('/internal/auth/user-status', { ten });
+    if (code === 200 && ['ok', 'locked', 'no_access', 'not_found', 'must_change'].includes(j.status)) return { status: j.status, vai_tro: j.vai_tro || null };
+    throw new TaiKhoanError(j.status || 'error', j.message || 'Máy chủ tài khoản lỗi', code);
+  }
   const loginUrl = quayVe => publicBase + '/dang-nhap?app=' + encodeURIComponent(app) + '&quay_ve=' + encodeURIComponent(quayVe);
-  return { login, changePassword, exchange, whoami, loginUrl };
+  return { login, changePassword, exchange, whoami, userStatus, loginUrl };
 }
 
 module.exports = { createClient, TaiKhoanError };

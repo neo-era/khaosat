@@ -28,7 +28,7 @@ const HET = 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lạ
 const HET_HD = 'Liên kết HĐ đã hết hạn hoặc bị thu hồi — vui lòng đăng nhập lại để liên kết lại';
 const sha = t => crypto.createHash('sha256').update(String(t)).digest('hex');
 
-export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY, '../nguon/Code.gs'), DateLop, nhatKy = () => {}, guiMail = true, tk, nhoGiay = 10 }) {
+export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY, '../nguon/Code.gs'), DateLop, nhatKy = () => {}, guiMail = true, tk, nhoGiay = 10, nhoTTGiay = 60 }) {
   // Tài khoản dùng chung: đăng nhập + kiểm phiên đều hỏi taikhoan (API nội bộ accounts-admin:3101), app không giữ mật khẩu
   tk ||= tkLib.createClient({ app: 'kehoach', keyFile: process.env.TAIKHOAN_APP_KEY_FILE || '/run/secrets/acc_app_kehoach_key' });
   if (!biMat?.AUTH_SALT || biMat.AUTH_SALT.length < 32) throw new Error('Thiếu AUTH_SALT (≥ 32 ký tự)');
@@ -206,10 +206,12 @@ export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY
   const bay = () => (DateLop || Date).now();
   const nho = new Map(), hanTK = new Map();
   const ghiHan = (t, giay, nhoMay) => { if (hanTK.size > 5000) hanTK.clear(); hanTK.set(t, { het: bay() + Math.max(60, Number(giay) || 0) * 1000, nho: nhoMay === true }); };
-  // ===== Trạng thái người dùng theo taikhoan (bảng nguoi_tk) =====
-  // API nội bộ taikhoan chỉ kiểm được người dùng QUA token phiên (whoami), không có lệnh hỏi theo tên. Nên máy chủ ghi lại
-  // kết quả gần nhất: whoami được → con_quyen; một phiên Kế hoạch đã cấp bị taikhoan từ chối TRƯỚC hạn (khoá, bỏ quyền, đặt lại /
-  // đổi MK ở nơi khác) → mất quyền, tắt dòng danh bạ, mọi token liên kết HĐ của người đó ngừng chạy — tới khi whoami được lại.
+  // ===== Trạng thái người dùng theo taikhoan =====
+  // Người cấp liên kết HĐ: hỏi thẳng taikhoan `user-status {app:'kehoach', ten}` (nhớ ≤ nhoTTGiay, tối đa 60 s) — khoá / bỏ quyền /
+  // hết hạn ở taikhoan → liên kết HĐ ngừng ngay cả khi người đó không mở Kế hoạch. Đổi mật khẩu KHÔNG làm dừng liên kết.
+  // Bảng nguoi_tk = kết quả gần nhất (whoami, đăng nhập, user-status): dùng cho danh bạ và làm DỰ PHÒNG khi taikhoan không trả lời
+  // (chỉ tin nếu xác nhận gần nhất ≤ 10 phút, quá thì từ chối). phien_tk: phiên Kế hoạch bị từ chối trước hạn → hỏi user-status
+  // để biết là mất quyền thật (tắt danh bạ) hay chỉ đổi mật khẩu / thu hồi phiên.
   const daXacNhan = new Map();
   /** Thân danh bạ: bật/tắt dòng sheet taikhoan ngoài lệnh API. → true nếu có đổi. */
   const datDanhBa = (ten, v, lyDo) => lanLuot(async () => {
@@ -217,6 +219,38 @@ export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY
     try { await chay(f, true); } catch (e) { if (!e.canGhi) throw e; await chay(f, false); }
     return doi;
   }).catch(e => { nhatKy('danh bạ: ' + e.message); return false; });
+  const NHO_TT_MS = Math.min(60, Math.max(0, Number(nhoTTGiay) || 0)) * 1000, DU_PHONG_MS = 600e3;
+  const ttNho = new Map();                                        // tên (thường) → { status, vai_tro, t }
+  const nhoTT = (ten, status, vai_tro) => { if (ttNho.size > 5000) ttNho.clear(); const v = { status, vai_tro: vai_tro || null, t: bay() }; ttNho.set(String(ten).toLowerCase(), v); return v; };
+  /** Hỏi taikhoan (ném nếu taikhoan không trả lời) + ghi nguoi_tk. Mất quyền thật (locked / no_access / not_found) → tắt danh bạ. */
+  async function hoiTT(ten) {
+    const r = await tk.userStatus(String(ten));
+    const v = nhoTT(ten, r.status, r.vai_tro);
+    if (r.status === 'ok') {
+      const { rows: [cu] } = await pool.query(`INSERT INTO nguoi_tk(username, vai_tro, con_quyen, xac_nhan_luc) VALUES ($1,$2,true,$3)
+        ON CONFLICT (username) DO UPDATE SET vai_tro=$2, con_quyen=true, xac_nhan_luc=$3, tat_danh_ba=false
+        RETURNING (SELECT tat_danh_ba FROM nguoi_tk WHERE username=$1) AS tat_cu`, [String(ten), String(r.vai_tro || ''), new Date(bay())]);
+      if (cu?.tat_cu) await datDanhBa(ten, true, 'taikhoan xác nhận lại còn quyền');
+    } else if (r.status !== 'must_change') {
+      daXacNhan.delete(String(ten));
+      const { rowCount } = await pool.query('UPDATE nguoi_tk SET con_quyen=false, mat_luc=$2 WHERE lower(username)=lower($1) AND con_quyen', [String(ten), new Date(bay())]);
+      if (rowCount && await datDanhBa(ten, false, 'taikhoan: ' + ({ locked: 'tài khoản bị khoá / hết hạn', no_access: 'bỏ quyền app kehoach', not_found: 'tài khoản không còn' })[r.status]))
+        await pool.query('UPDATE nguoi_tk SET tat_danh_ba=true WHERE lower(username)=lower($1)', [String(ten)]);
+    }
+    return v;
+  }
+  /** Trạng thái người cấp: nhớ ≤ 60 s; taikhoan không trả lời → kết quả gần nhất (RAM / nguoi_tk) nếu ≤ 10 phút, quá thì 'khong_ro'. */
+  async function trangThaiNguoiCap(ten) {
+    const e = ttNho.get(String(ten).toLowerCase());
+    if (e && e.t > bay() - NHO_TT_MS) return e;
+    try { return await hoiTT(ten); } catch (err) {
+      nhatKy('taikhoan user-status: ' + (err?.httpCode ? err.httpCode + ' ' : '') + (err?.message || err));
+      if (e && e.t > bay() - DU_PHONG_MS) return e;
+      const { rows: [n] } = await pool.query('SELECT vai_tro, con_quyen, xac_nhan_luc FROM nguoi_tk WHERE lower(username)=lower($1)', [String(ten)]);
+      if (n?.con_quyen && n.xac_nhan_luc && +n.xac_nhan_luc > bay() - DU_PHONG_MS) return { status: 'ok', vai_tro: n.vai_tro, t: +n.xac_nhan_luc, du_phong: true };
+      return { status: 'khong_ro' };
+    }
+  }
   async function ghiPhien(token, ten, giay, xoaCu) {
     if (xoaCu) await pool.query('DELETE FROM phien_tk WHERE lower(username)=lower($1)', [ten]);
     await pool.query('DELETE FROM phien_tk WHERE het_han < $1', [new Date(bay())]);
@@ -225,6 +259,7 @@ export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY
   }
   async function conQuyen(u) {
     const ten = String(u.ten_dang_nhap), vt = String(u.vai_tro || ''), ht = String(u.ho_ten || ''), e = daXacNhan.get(ten);
+    nhoTT(ten, 'ok', vt);                                             // whoami / đăng nhập vừa được = taikhoan xác nhận còn quyền
     if (e && e.vt === vt && e.ht === ht && e.t > bay() - 600e3) return;
     const { rows: [cu] } = await pool.query('SELECT tat_danh_ba FROM nguoi_tk WHERE username=$1', [ten]);
     await pool.query(`INSERT INTO nguoi_tk(username, vai_tro, ho_ten, con_quyen, xac_nhan_luc) VALUES ($1,$2,$3,true,$4)
@@ -236,19 +271,25 @@ export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY
   async function phienBiTuChoi(token) {
     const { rows: [h] } = await pool.query('DELETE FROM phien_tk WHERE bam=$1 RETURNING username, het_han', [sha(token)]);
     if (!h || +h.het_han <= bay() + 60e3) return;                     // hết hạn tự nhiên: không phải mất quyền
+    ttNho.delete(h.username.toLowerCase());
+    // Từ chối trước hạn: hỏi user-status — đổi MK / thu hồi phiên (ok, must_change) thì không phải mất quyền; mất quyền thật thì
+    // hoiTT đã ghi nguoi_tk + tắt danh bạ. taikhoan không trả lời → như trước (coi là mất quyền tới khi xác nhận lại).
+    try { await hoiTT(h.username); return; } catch (e) { nhatKy('taikhoan user-status: ' + (e?.message || e)); }
     daXacNhan.delete(h.username);
     const { rowCount } = await pool.query('UPDATE nguoi_tk SET con_quyen=false, mat_luc=$2 WHERE username=$1 AND con_quyen', [h.username, new Date(bay())]);
     if (rowCount && await datDanhBa(h.username, false, 'phiên taikhoan bị thu hồi trước hạn (khoá / bỏ quyền / đổi mật khẩu)'))
       await pool.query('UPDATE nguoi_tk SET tat_danh_ba=true WHERE username=$1', [h.username]);
   }
-  /** Token liên kết HĐ: chữ ký + hạn (hd-token.mjs) → còn trong CSDL, chưa thu hồi → người cấp còn quyền theo taikhoan (nguoi_tk). */
+  /** Token liên kết HĐ: chữ ký + hạn (hd-token.mjs) → còn trong CSDL, chưa thu hồi → người cấp còn quyền theo taikhoan (user-status). */
   async function xacThucHd(token) {
     const p = docHd(khoaHD, token, bay());
     if (!p) return null;
-    const { rows: [r] } = await pool.query(`SELECT l.username, l.het_han, l.thu_hoi_luc, n.vai_tro, n.ho_ten, n.con_quyen
+    const { rows: [r] } = await pool.query(`SELECT l.username, l.het_han, l.thu_hoi_luc, n.ho_ten
       FROM hd_lien_ket l LEFT JOIN nguoi_tk n ON n.username = l.username WHERE l.id=$1`, [p.j]);
-    if (!r || r.thu_hoi_luc || r.username !== p.u || +r.het_han <= bay() || r.con_quyen !== true) return null;
-    return { token, hd: true, user: { ten_dang_nhap: r.username, ho_ten: r.ho_ten || r.username, vai_tro: r.vai_tro }, het_han: +r.het_han, remember: false };
+    if (!r || r.thu_hoi_luc || r.username !== p.u || +r.het_han <= bay()) return null;
+    const s = await trangThaiNguoiCap(r.username);
+    if (s.status !== 'ok') return null;
+    return { token, hd: true, user: { ten_dang_nhap: r.username, ho_ten: r.ho_ten || r.username, vai_tro: s.vai_tro || '' }, het_han: +r.het_han, remember: false };
   }
   /** → { token, user, het_han } hoặc null (token sai / hết hạn / bị khoá / bị bỏ quyền). Lỗi kết nối taikhoan → ném. */
   async function xacThuc(token) {

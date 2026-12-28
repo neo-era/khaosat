@@ -86,7 +86,7 @@ test('34 lệnh: bản máy chủ trả kết quả giống bản cũ', async t 
   await goi('users ktv', s => ({ action: 'users', token: s.k }));
   await goi('user_create', s => ({ action: 'user_create', token: s.t, username: 'ktv02', full_name: 'Trần B', role: 'user1', password: 'MatKhau!22' }), (b, a) => { assert.equal(a.ok, true); assert.equal(b.ok, false); assert.match(b.error, /taikhoan\.lavipco\.com/); });
   await goi('user_update', s => ({ action: 'user_update', token: s.t, username: 'ktv02', full_name: 'Trần Bê', active: false }), (b, a) => { assert.equal(a.ok, true); assert.equal(b.ok, false); assert.match(b.error, /taikhoan\.lavipco\.com/); });
-  await goi('reset_password', s => ({ action: 'reset_password', token: s.t, username: 'demo', new_password: 'DemoMoi!33' }), (b, a) => { app.tk.U.get('demo').phien++;   /* quản trị đặt lại MK demo ở taikhoan */ assert.equal(a.ok, true); assert.equal(b.ok, false); assert.match(b.error, /taikhoan\.lavipco\.com/); });
+  await goi('reset_password', s => ({ action: 'reset_password', token: s.t, username: 'demo', new_password: 'DemoMoi!33' }), (b, a) => { app.tk.U.get('demo').phien++; app.tk.U.get('demo').tam = true;   /* quản trị đặt lại MK demo ở taikhoan (MK tạm) */ assert.equal(a.ok, true); assert.equal(b.ok, false); assert.match(b.error, /taikhoan\.lavipco\.com/); });
   await goi('token demo chết', s => ({ action: 'list', token: s.d }), (b, a) => { assert.equal(a.ok, false); assert.equal(b.ok, false); assert.match(b.error, /đăng nhập lại/); });
   luu('doc', await goi('docs_create', s => ({ action: 'docs_create', token: s.t, title: 'NĐ thử', category: 'Tiêu chuẩn kỹ thuật', url: 'https://a.vn/x', description: 'm' })), r => r.id);
   await goi('docs_list', s => ({ action: 'docs_list', token: s.k }));
@@ -119,8 +119,8 @@ test('34 lệnh: bản máy chủ trả kết quả giống bản cũ', async t 
   // Nhật ký giống nhau, và ảnh tải được
   const { rows } = await app.pool.query("SELECT o FROM dong WHERE bang='Audit' ORDER BY thu_tu");
   const TK_LOG = ['user_create', 'user_update', 'reset_password', 'change_password'];
-  // 'danh_ba': chỉ bản máy chủ — demo bị đặt lại MK ở taikhoan (phiên chết trước hạn) → tắt dòng danh bạ
-  assert.deepEqual(rows.filter(r => r.o[1] === 'danh_ba').map(r => r.o[4]), ['demo']);
+  // 'danh_ba': chỉ bản máy chủ. demo bị đặt lại MK ở taikhoan (phiên chết trước hạn) → user-status 'must_change' = KHÔNG mất quyền → không tắt danh bạ
+  assert.deepEqual(rows.filter(r => r.o[1] === 'danh_ba').map(r => r.o[4]), []);
   assert.deepEqual(rows.map(r => r.o[1]).filter(x => x !== 'danh_ba'), gs.audit.map(a => a[0]).filter(x => !TK_LOG.includes(x)));
   const r = await fetch(app.url + S.moi.anh.slice(GOC.length)); assert.equal(r.status, 200); assert.deepEqual(Buffer.from(await r.arrayBuffer()), PNG);
   // Dữ liệu nằm trong CSDL

@@ -124,3 +124,57 @@ test('phiên hết hạn tự nhiên bị từ chối → không coi là mất q
   assert.ok((await app.post({ action: 'users', token: A })).users.some(x => x.username === 'ktv01'));
   assert.equal((await hdInfo(app, h)).ok, true);
 });
+
+test('user-status: khoá / bỏ quyền ở taikhoan → liên kết HĐ dừng NGAY dù người cấp không mở Kế hoạch; mở lại → chạy (nhớ ≤ 60 s)', async t => {
+  const { c, D } = dongHo();
+  const app = await moApp({ nhoGiay: 0, DateLop: D }); t.after(() => app.dong());
+  const A = await vao(app, 'admin'), h = (await app.post({ action: 'hd_link', token: A })).token;
+  assert.equal((await hdInfo(app, h)).ok, true);
+  const n0 = app.tk.goi.userStatus; await hdInfo(app, h); assert.equal(app.tk.goi.userStatus, n0, 'trong 60 s không hỏi lại');
+  app.tk.khoa('admin');                                   // không gọi Kế hoạch bằng phiên A
+  assert.equal((await hdInfo(app, h)).ok, true, 'còn trong 60 s nhớ');
+  c.now += 61e3; assert.match((await hdInfo(app, h)).error, HET, 'quá 60 s → hỏi taikhoan → khoá');
+  const { rows: [n] } = await app.pool.query("SELECT con_quyen FROM nguoi_tk WHERE username='admin'"); assert.equal(n.con_quyen, false);
+  app.tk.khoa('admin', false); c.now += 61e3;
+  assert.equal((await hdInfo(app, h)).ok, true, 'mở khoá → chạy lại, không cần đăng nhập Kế hoạch');
+  app.tk.boQuyen('admin'); c.now += 61e3; assert.match((await hdInfo(app, h)).error, HET, 'bỏ quyền kehoach');
+  app.tk.U.get('admin').quyen = true; c.now += 61e3; assert.equal((await hdInfo(app, h)).ok, true);
+  app.tk.U.delete('admin'); c.now += 61e3; assert.match((await hdInfo(app, h)).error, HET, 'tài khoản bị xoá');
+});
+
+test('đổi mật khẩu (ở taikhoan hay ở Kế hoạch) KHÔNG làm dừng liên kết HĐ, không tắt danh bạ; buộc đổi MK → tạm dừng', async t => {
+  const { c, D } = dongHo();
+  const app = await moApp({ nhoGiay: 0, DateLop: D }); t.after(() => app.dong());
+  const A = await vao(app, 'admin'), h = (await app.post({ action: 'hd_link', token: A })).token;
+  app.tk.doiMk('admin', 'MatKhauMoi99');                  // đổi ở trang taikhoan: phiên A chết trước hạn
+  assert.match((await app.post({ action: 'list', token: A, type: 'tc_noi' })).error, HET);
+  c.now += 61e3; assert.equal((await hdInfo(app, h)).ok, true, 'liên kết vẫn chạy');
+  const { rows: [n] } = await app.pool.query("SELECT con_quyen, tat_danh_ba FROM nguoi_tk WHERE username='admin'");
+  assert.deepEqual([n.con_quyen, n.tat_danh_ba], [true, false]);
+  const A2 = await vao(app, 'admin', 'MatKhauMoi99');
+  assert.equal((await app.post({ action: 'change_password', token: A2, current_password: 'MatKhauMoi99', new_password: 'MatKhauMoi100' })).ok, true);
+  c.now += 61e3; assert.equal((await hdInfo(app, h)).ok, true, 'đổi MK trong Kế hoạch');
+  app.tk.U.get('admin').tam = true; c.now += 61e3;       // quản trị đặt lại MK tạm
+  assert.match((await hdInfo(app, h)).error, HET, 'buộc đổi MK → dừng tới khi đổi');
+  app.tk.U.get('admin').tam = false; c.now += 61e3; assert.equal((await hdInfo(app, h)).ok, true);
+  const { rows } = await app.pool.query("SELECT o FROM dong WHERE bang='Audit'"); assert.equal(rows.filter(r => r.o[1] === 'danh_ba').length, 0, 'không tắt danh bạ');
+});
+
+test('taikhoan không trả lời: dùng kết quả gần nhất nếu ≤ 10 phút (kể cả sau khởi động lại, từ nguoi_tk); quá 10 phút → từ chối', async t => {
+  const { c, D } = dongHo();
+  const app = await moApp({ nhoGiay: 0, DateLop: D }); t.after(() => app.dong());
+  const h = (await app.post({ action: 'hd_link', token: await vao(app, 'admin') })).token;
+  assert.equal((await hdInfo(app, h)).ok, true);
+  app.tk.hong = true;
+  c.now += 5 * 60e3; assert.equal((await hdInfo(app, h)).ok, true, '5 phút: dùng kết quả cũ');
+  c.now += 6 * 60e3; assert.match((await hdInfo(app, h)).error, HET, '11 phút: từ chối');
+  app.tk.hong = false; c.now += 1e3; assert.equal((await hdInfo(app, h)).ok, true, 'taikhoan trả lời lại');
+  // khởi động lại (RAM trống) → dự phòng từ nguoi_tk.xac_nhan_luc
+  const app2 = await moApp({ dsn: app.dsn, seed: false, nhoGiay: 0, DateLop: D, tk: app.tk }); t.after(() => app2.dong());
+  app.tk.hong = true; c.now += 3 * 60e3;
+  assert.equal((await hdInfo(app2, h)).ok, true, 'sau khởi động lại, xác nhận 3 phút trước');
+  c.now += 8 * 60e3; assert.match((await hdInfo(app2, h)).error, HET);
+  // đã biết bị khoá thì lúc taikhoan không trả lời vẫn từ chối
+  app.tk.hong = false; app.tk.khoa('admin'); c.now += 61e3; assert.match((await hdInfo(app2, h)).error, HET);
+  app.tk.khoa('admin', false); app.tk.hong = true; c.now += 61e3; assert.match((await hdInfo(app2, h)).error, HET, 'nhớ cũ là locked');
+});
