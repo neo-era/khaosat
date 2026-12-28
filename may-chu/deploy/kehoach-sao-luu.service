@@ -1,0 +1,5 @@
+[Unit]
+Description=Sao luu anh app kehoach sang NAS
+[Service]
+Type=oneshot
+ExecStart=/opt/lvp-apps/apps/kehoach/deploy/sao-luu-kehoach.sh

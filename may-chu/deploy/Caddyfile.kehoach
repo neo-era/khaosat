@@ -1,0 +1,25 @@
+# Thêm khối này vào /opt/lvp-apps/caddy/Caddyfile
+https://kehoach.lavipco.com:8443 {
+    import chi_tls_alpn
+    header {
+        Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://res.cloudinary.com https://*.tile.openstreetmap.org; connect-src 'self' https://photon.komoot.io https://nominatim.openstreetmap.org; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        X-Content-Type-Options nosniff
+        Referrer-Policy strict-origin-when-cross-origin
+        Permissions-Policy "geolocation=(self), camera=(self), microphone=(self)"
+        -Server
+    }
+    @api path /api /anh
+    handle @api {
+        request_body {
+            max_size 20MB
+        }
+        reverse_proxy kehoach:3000
+    }
+    handle {
+        root * /srv/site/kehoach
+        @moi path *.html *.js *.json /
+        header @moi Cache-Control "no-cache"
+        encode gzip
+        file_server
+    }
+}

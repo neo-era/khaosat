@@ -1,0 +1,42 @@
+# /opt/lvp-apps/compose.kehoach.yml — chạy kèm compose.yml, không sửa tệp chung:
+#   docker compose -p lvp-apps -f compose.yml -f compose.kehoach.yml up -d --build kehoach
+x-ks: &ks
+  restart: unless-stopped
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 200
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  build: { context: ./apps/kehoach, labels: { org.opencontainers.image.revision: "${KEHOACH_SHA:-dev}" } }
+  image: lvp/kehoach:${KEHOACH_SHA:-dev}
+services:
+  kehoach:
+    <<: *ks
+    environment: { GOC: "https://kehoach.lavipco.com", GUI_MAIL: "${KEHOACH_GUI_MAIL:-0}", DATABASE_URL_FILE: /run/secrets/kehoach_db_app, AUTH_SALT_FILE: /run/secrets/kehoach_auth_salt, PWD_PEPPER_FILE: /run/secrets/kehoach_pwd_pepper }
+    secrets: [kehoach_db_app, kehoach_auth_salt, kehoach_pwd_pepper]
+    volumes: ["kehoach_anh:/data/anh"]
+    networks: [apps]                       # không ra Internet
+    command: ["node", "--max-old-space-size=640", "server/app.mjs"]
+    mem_limit: 1g
+    cpus: 1.0
+    healthcheck: { test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/healthz"], interval: 30s, timeout: 5s, retries: 3, start_period: 60s, start_interval: 2s }
+  kehoach-sync:
+    <<: *ks
+    profiles: [sync]                       # chỉ bật khi đã có khoá Google
+    command: ["node", "--max-old-space-size=640", "sync/main.mjs"]
+    environment: { DATABASE_URL_FILE: /run/secrets/kehoach_db_sync, GOOGLE_SA_FILE: /run/secrets/kehoach_google_sa, SHEET_ID_FILE: /run/secrets/kehoach_sheet_id, SMTP_USER: "${KEHOACH_SMTP_USER:-}", SMTP_PASS_FILE: /run/secrets/kehoach_smtp, THEO_SHEET: "${KEHOACH_THEO_SHEET:-1}" }
+    secrets: [kehoach_db_sync, kehoach_google_sa, kehoach_sheet_id, kehoach_smtp]
+    volumes: ["kehoach_anh:/data/anh"]
+    networks: [apps, egress]
+    mem_limit: 1g
+    cpus: 0.5
+secrets:
+  kehoach_db_app: { file: ./secrets/kehoach_db_app }
+  kehoach_db_sync: { file: ./secrets/kehoach_db_sync }
+  kehoach_auth_salt: { file: ./secrets/kehoach_auth_salt }
+  kehoach_pwd_pepper: { file: ./secrets/kehoach_pwd_pepper }
+  kehoach_google_sa: { file: ./secrets/kehoach_google_sa }
+  kehoach_sheet_id: { file: ./secrets/kehoach_sheet_id }
+  kehoach_smtp: { file: ./secrets/kehoach_smtp }
+volumes: { kehoach_anh: {} }
