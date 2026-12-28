@@ -119,7 +119,9 @@ test('34 lệnh: bản máy chủ trả kết quả giống bản cũ', async t 
   // Nhật ký giống nhau, và ảnh tải được
   const { rows } = await app.pool.query("SELECT o FROM dong WHERE bang='Audit' ORDER BY thu_tu");
   const TK_LOG = ['user_create', 'user_update', 'reset_password', 'change_password'];
-  assert.deepEqual(rows.map(r => r.o[1]), gs.audit.map(a => a[0]).filter(x => !TK_LOG.includes(x)));
+  // 'danh_ba': chỉ bản máy chủ — demo bị đặt lại MK ở taikhoan (phiên chết trước hạn) → tắt dòng danh bạ
+  assert.deepEqual(rows.filter(r => r.o[1] === 'danh_ba').map(r => r.o[4]), ['demo']);
+  assert.deepEqual(rows.map(r => r.o[1]).filter(x => x !== 'danh_ba'), gs.audit.map(a => a[0]).filter(x => !TK_LOG.includes(x)));
   const r = await fetch(app.url + S.moi.anh.slice(GOC.length)); assert.equal(r.status, 200); assert.deepEqual(Buffer.from(await r.arrayBuffer()), PNG);
   // Dữ liệu nằm trong CSDL
   assert.equal((await app.pool.query("SELECT count(*)::int n FROM dong WHERE bang='4, HKN'")).rows[0].n, 2);

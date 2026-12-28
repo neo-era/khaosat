@@ -32,6 +32,7 @@ this.__goi = function (ten, args) { return ({ verifyToken, can, setPassword, app
 // ===== Tài khoản dùng chung (taikhoan.lavipco.com) =====
 // Bản máy chủ không giữ mật khẩu. app.mjs đã gọi whoami cho token của yêu cầu và đặt __nguoi = { token, user, het_han };
 // mọi chỗ nghiệp vụ gọi verifyToken() đều nhận người dùng + vai trò lấy từ taikhoan. Token kiểu cũ (v2) bị từ chối.
+// Token liên kết HĐ: __nguoi = { token, hd: true, user: <người cấp, vai trò taikhoan gần nhất> }.
 (function () {
   var HET = 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại';
   var QL = 'Tài khoản được cấp và quản lý tại ' + __taikhoan + ' — liên hệ quản trị hệ thống.';
@@ -40,17 +41,20 @@ this.__goi = function (ten, args) { return ({ verifyToken, can, setPassword, app
     var n = globalThis.__nguoi;
     if (!n || n.token !== String(token)) throw new Error(HET);
     var u = n.user;
+    // Token liên kết HĐ (máy chủ Kế hoạch tự ký, xem server/hd-token.mjs): vai trò = vai trò taikhoan xác nhận gần nhất của người cấp;
+    // người cấp phải còn quyền quản lý hoặc báo cáo (điều kiện cấp, như handleHdLink). hd_push còn tự đòi 'manage'.
+    if (n.hd && !can(String(u.vai_tro || ''), 'manage') && !can(String(u.vai_tro || ''), 'report')) throw new Error('Người cấp liên kết HĐ không còn quyền quản lý hoặc báo cáo — liên kết lại');
     return { username: String(u.ten_dang_nhap), role: String(u.vai_tro || ''), full_name: String(u.ho_ten || u.ten_dang_nhap),
-      must_change: false, remember: n.remember === true, issued_at: Date.now(), scope: String(token).indexOf('hd.') === 0 ? HD_SCOPE : '' };
+      must_change: false, remember: n.remember === true, issued_at: Date.now(), scope: n.hd ? HD_SCOPE : '' };
   };
-  // refresh / đổi MK / liên kết HĐ: trả lại chính token taikhoan (hạn do taikhoan quyết, 12 giờ). Token HĐ = 'hd.' + token.
+  // refresh / đổi MK: trả lại chính token taikhoan (hạn do taikhoan quyết, 12 giờ). Token HĐ do app.mjs cấp (lệnh hd_link), không qua đây.
   generateToken = function (username, remember, issuedAt, opts) {
     var n = globalThis.__nguoi;
-    if (!n) throw new Error(HET);
-    var goc = n.token.replace(/^hd\./, '');
-    return { token: (opts && opts.scope ? 'hd.' : '') + goc, expires_at: n.het_han };
+    if (!n || n.hd) throw new Error(HET);
+    if (opts && opts.scope) throw new Error('Token phạm vi chỉ cấp ở máy chủ');
+    return { token: n.token, expires_at: n.het_han };
   };
-  tokenScope_ = function (token) { return String(token || '').indexOf('hd.') === 0 ? HD_SCOPE : ''; };
+  tokenScope_ = function (token) { var n = globalThis.__nguoi; return n && n.hd && n.token === String(token) ? HD_SCOPE : ''; };
   handleLogin = function () { return { ok: false, error: 'Sai tên đăng nhập hoặc mật khẩu' }; };
   handleChangePassword = function () { return { ok: false, error: 'Đổi mật khẩu tại ' + __taikhoan }; };
   handleResetPassword = handleUserCreate = handleUserUpdate = function () { return { ok: false, error: QL }; };

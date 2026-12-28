@@ -52,3 +52,18 @@ END $$;
 DROP TRIGGER IF EXISTS audit_chi_them ON dong;
 CREATE TRIGGER audit_chi_them BEFORE UPDATE OR DELETE ON dong FOR EACH ROW EXECUTE FUNCTION chan_sua_audit();
 CREATE OR REPLACE VIEW thuoc_tinh_hd AS SELECT khoa, gia_tri, updated_at FROM thuoc_tinh WHERE khoa IN ('HD_VERSION','HD_SHEET_BAM') WITH CHECK OPTION;
+
+-- ===== Tài khoản dùng chung (taikhoan.lavipco.com) — dữ liệu riêng của máy chủ, không phải sheet =====
+-- Trạng thái người dùng mà taikhoan xác nhận GẦN NHẤT (whoami thành công → con_quyen; phiên bị thu hồi trước hạn → mất quyền).
+-- tat_danh_ba: chính máy chủ đã tắt dòng danh bạ (sheet taikhoan) của người này → chỉ máy chủ tự bật lại.
+CREATE TABLE IF NOT EXISTS nguoi_tk (
+  username text PRIMARY KEY, vai_tro text NOT NULL DEFAULT '', ho_ten text NOT NULL DEFAULT '',
+  con_quyen boolean NOT NULL, xac_nhan_luc timestamptz, mat_luc timestamptz, tat_danh_ba boolean NOT NULL DEFAULT false);
+-- Phiên taikhoan đã cấp qua Kế hoạch (băm, không lưu token) → biết phiên bị từ chối trước hạn là của ai
+CREATE TABLE IF NOT EXISTS phien_tk (bam text PRIMARY KEY, username text NOT NULL, het_han timestamptz NOT NULL);
+CREATE INDEX IF NOT EXISTS phien_tk_het ON phien_tk (het_han);
+-- Liên kết app Quản lý HĐ: mỗi token hd một dòng; thu hồi = thu_hoi_luc
+CREATE TABLE IF NOT EXISTS hd_lien_ket (
+  id text PRIMARY KEY, username text NOT NULL, vai_tro_cap text NOT NULL, cap_luc timestamptz NOT NULL, het_han timestamptz NOT NULL,
+  thu_hoi_luc timestamptz, thu_hoi_boi text);
+CREATE INDEX IF NOT EXISTS hd_lien_ket_user ON hd_lien_ket (username);

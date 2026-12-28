@@ -15,6 +15,7 @@ try {
         const phut = Math.round((Date.now() - new Date(r.nhap_luc)) / 60000);
         hop.append(document.createElement('br'), phut <= 15 ? `Đã nhận dữ liệu bản cũ cách đây ${phut} phút.` : `⚠️ Dữ liệu bản cũ chưa cập nhật ${phut < 120 ? phut + ' phút' : Math.round(phut / 60) + ' giờ'} qua.`);
       }
+      if (a.role === 'admin') { const l = document.createElement('a'); l.href = 'lienket.html'; l.className = 'block mt-2 underline text-blue-700'; l.textContent = 'Liên kết HĐ & danh bạ người dùng'; hop.append(l); }
       if (r.cho_xem) { const l = document.createElement('a'); l.href = 'xungdot.html'; l.className = 'block mt-2 rounded-lg border border-amber-400 bg-amber-50 text-amber-900 px-4 py-3 font-semibold'; l.textContent = `Dữ liệu từ bản cũ cần xem (${r.cho_xem})`; hop.append(l); }
     }
   }

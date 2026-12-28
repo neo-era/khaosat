@@ -1378,6 +1378,7 @@ Thiết kế + tiêu chí: repo `quanly-hopdong-duytu`, `docs/04_LienKet-KhaoSat
 - `hd_info` (mọi role trừ `demo`): `{phuong, type, nam}` → gói (1 gói / `nhieu` / null), mã gói thầu, mã HM của loại kèm KL HĐ / đã vào KH / còn lại; `{pairs ≤ 500}` → trạng thái liên kết bản ghi. Trả theo danh sách trường cho phép, không tiền/đơn giá/số HĐ. Cache `hd_data` (CacheService, 6 giờ). Action `hd_*` không trả `stack`.
 - Client: `apiHdInfo` (lệnh đọc; backend cũ trả `unknown action` → `{has:false, oldBackend:true}`, ẩn êm). `js/hd-bar.js`: thanh "Hợp đồng" dính đáy form (màu trung tính, KHÔNG so với số đang nhập; ghi chú "Nhập đúng số đo hiện trường; KL HĐ chỉ để tham khảo"), chạm mở bảng chi tiết, ẩn khi bàn phím mở, cache theo phường 12 giờ (không lưu khi đăng nhập "không ghi nhớ"), nhãn "dữ liệu HĐ đã cũ" > 30 ngày. Nhãn trạng thái liên kết ở `recent.html` và cột Xử lý `manage.html`; sửa bản ghi đã "Đã vào PL" → hỏi xác nhận (không chặn).
 - **Triển khai**: dán Code.gs mới → Deploy → Manage deployments → New version (URL giữ nguyên). Test: `tests/hd-link.test.mjs`, `tests/hd-bar.test.mjs`.
+- **Bản máy chủ `kehoach.lavipco.com`** (nhánh `server-taikhoan`, `may-chu/`): token `hd` là token riêng `khd1.…` do máy chủ ký (`may-chu/server/hd-token.mjs`), hạn 30 ngày, lưu `hd_lien_ket`, kiểm người cấp còn quyền theo taikhoan; admin thu hồi ở `lienket.html`. Chi tiết + giới hạn: `may-chu/TAI-KHOAN.md`.
 
 ## 16. PWA
 

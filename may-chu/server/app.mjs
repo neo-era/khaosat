@@ -10,19 +10,23 @@ import { Kho } from './kho.mjs';
 import { napMa, taoNguCanh, Dem, tenTep } from './nghiep-vu.mjs';
 import { giai } from './khoa.mjs';
 import tkLib from './taikhoan-client.cjs';
+import { laTokenHd, khoaHd, capHd, docHd, HD_TTL_MS } from './hd-token.mjs';
 
 const DAY = path.dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 20 * 1024 * 1024;           // chỉ khi kèm token hợp lệ ở header X-Token
 const MAX_AN_DANH = 64 * 1024, MAX_DANG_NHAN = 60 * 1024 * 1024, MAX_NHAN_AN_DANH = 10 * 1024 * 1024, MAX_CHO = 200;
 const CHI_ADMIN = new Set(['taikhoan', 'phan quyen', 'KPI_Targets', 'notification_targets']);
 // Lệnh chỉ đọc: không lấy khoá ghi
-const CHI_DOC = new Set(['refresh', 'list', 'kpi', 'report', 'users', 'docs_list', 'schedule_list', 'export_raw', 'photo_base64', 'check_dup', 'hd_info']);
+const CHI_DOC = new Set(['refresh', 'list', 'kpi', 'report', 'users', 'docs_list', 'schedule_list', 'export_raw', 'photo_base64', 'check_dup', 'hd_info', 'may_chu', 'xd_list', 'lk_ds']);
 const loi = (s, ma = 200) => ({ ma, than: JSON.stringify({ ok: false, error: s }) });
 
 export const TAIKHOAN = 'https://taikhoan.lavipco.com';
-/** Token của taikhoan (dạng v1.<…>.<…>), có thể kèm tiền tố 'hd.' (token cấp cho app Quản lý HĐ). Chỉ kiểm dạng — chữ ký do taikhoan kiểm qua whoami. */
-export const laTokenTK = t => typeof t === 'string' && /^(hd\.)?v1\.[A-Za-z0-9_-]{10,600}\.[A-Za-z0-9_-]{43}$/.test(t);
+/** Token phiên của taikhoan (dạng v1.<…>.<…>). Chỉ kiểm dạng — chữ ký do taikhoan kiểm qua whoami.
+ *  Token liên kết HĐ là loại khác (khd1.…, server/hd-token.mjs), do chính máy chủ này ký. */
+export const laTokenTK = t => typeof t === 'string' && /^v1\.[A-Za-z0-9_-]{10,600}\.[A-Za-z0-9_-]{43}$/.test(t);
 const HET = 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại';
+const HET_HD = 'Liên kết HĐ đã hết hạn hoặc bị thu hồi — vui lòng đăng nhập lại để liên kết lại';
+const sha = t => crypto.createHash('sha256').update(String(t)).digest('hex');
 
 export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY, '../nguon/Code.gs'), DateLop, nhatKy = () => {}, guiMail = true, tk, nhoGiay = 10 }) {
   // Tài khoản dùng chung: đăng nhập + kiểm phiên đều hỏi taikhoan (API nội bộ accounts-admin:3101), app không giữ mật khẩu
@@ -30,7 +34,7 @@ export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY
   if (!biMat?.AUTH_SALT || biMat.AUTH_SALT.length < 32) throw new Error('Thiếu AUTH_SALT (≥ 32 ký tự)');
   const pool = new pg.Pool({ connectionString: dsn, max: 5 });
   pool.on('error', e => nhatKy('pg: ' + e.message));
-  const kho = new Kho(pool), dem = new Dem(DateLop ? DateLop.now : undefined), ma = napMa(nguon);
+  const kho = new Kho(pool), dem = new Dem(DateLop ? DateLop.now : undefined), ma = napMa(nguon), khoaHD = khoaHd(biMat.AUTH_SALT);
   fs.mkdirSync(thuMucAnh, { recursive: true });
 
   let hang = Promise.resolve();                       // xử lý lần lượt từng yêu cầu
@@ -65,7 +69,65 @@ export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY
     if (u.scope || !ctx.__goi('can', [u.role, 'manage'])) throw new Error('Tài khoản không có quyền quản lý');
     return u;
   };
+  const chiAdmin = (ctx, token) => { const u = quyen(ctx, token); if (u.role !== 'admin') throw new Error('Chỉ admin'); return u; };
+  /** Bật/tắt dòng danh bạ (sheet taikhoan, cột active) trong ngữ cảnh nghiệp vụ. → true nếu có đổi. */
+  const datActive = (ctx, ten, v, ai, lyDo) => {
+    const sh = ctx.SpreadsheetApp.openById().getSheetByName('taikhoan');
+    if (!sh) return false;
+    const [h, ...r] = sh.getDataRange().getValues(), iu = h.indexOf('username'), ia = h.indexOf('active');
+    if (iu < 0 || ia < 0) return false;
+    const i = r.findIndex(x => String(x[iu]).trim().toLowerCase() === String(ten).toLowerCase());
+    if (i < 0 || (r[i][ia] === true) === v) return false;
+    sh.getRange(i + 2, ia + 1).setValue(v);
+    ctx.__goi('appendAuditLog', ['danh_ba', ai, 'taikhoan', String(r[i][iu]), (v ? 'bật lại: ' : 'tắt: ') + lyDo]);
+    return true;
+  };
   const RIENG = {
+    // Liên kết app Quản lý HĐ: token RIÊNG do máy chủ này ký (không chứa phiên taikhoan), phạm vi 'hd', 30 ngày.
+    hd_link: async (ctx, c, b) => {
+      const u = ctx.__goi('verifyToken', [b.token]);
+      if (u.scope) return { ok: false, error: 'Token liên kết HĐ không đủ phạm vi để cấp token mới' };
+      const can = q => ctx.__goi('can', [u.role, q]);
+      if (!can('manage') && !can('report')) return { ok: false, error: 'Tài khoản không có quyền liên kết (cần quyền quản lý hoặc báo cáo)' };
+      const id = crypto.randomBytes(18).toString('base64url'), het = bay() + HD_TTL_MS;
+      await c.query('INSERT INTO hd_lien_ket(id, username, vai_tro_cap, cap_luc, het_han) VALUES ($1,$2,$3,$4,$5)', [id, u.username, u.role, new Date(bay()), new Date(het)]);
+      ctx.__goi('appendAuditLog', ['hd_link', u.username, '', '', 'cấp token liên kết HĐ 30 ngày']);
+      return { ok: true, token: capHd(khoaHD, { j: id, u: u.username, e: het }), expires_at: het, username: u.username, full_name: u.full_name, role: u.role, can_push: can('manage') };
+    },
+    // Admin: liên kết HĐ đã cấp + danh bạ (sheet taikhoan) kèm trạng thái taikhoan xác nhận gần nhất
+    lk_ds: async (ctx, c, b) => {
+      chiAdmin(ctx, b.token);
+      const { rows: hd } = await c.query(`SELECT l.id, l.username, l.vai_tro_cap, l.cap_luc, l.het_han, l.thu_hoi_luc, l.thu_hoi_boi, coalesce(n.con_quyen, false) AS nguoi_con_quyen
+        FROM hd_lien_ket l LEFT JOIN nguoi_tk n ON n.username = l.username ORDER BY l.cap_luc DESC LIMIT 300`);
+      const tt = new Map((await c.query('SELECT * FROM nguoi_tk')).rows.map(r => [r.username.toLowerCase(), r]));
+      const sh = ctx.SpreadsheetApp.openById().getSheetByName('taikhoan'), v = sh ? sh.getDataRange().getValues() : [[]], h = v[0].map(String);
+      const g = (r, k) => h.indexOf(k) >= 0 ? r[h.indexOf(k)] : '';
+      const danh_ba = v.slice(1).filter(r => String(g(r, 'username')).trim()).map(r => { const n = tt.get(String(g(r, 'username')).trim().toLowerCase());
+        return { username: String(g(r, 'username')), full_name: String(g(r, 'full_name')), role: String(g(r, 'role')), active: h.includes('active') ? g(r, 'active') === true : true,
+          taikhoan: n ? (n.con_quyen ? 'con_quyen' : 'mat_quyen') : 'chua_ro', xac_nhan_luc: n?.xac_nhan_luc || null, mat_luc: n?.mat_luc || null }; });
+      const bay0 = bay();
+      return { ok: true, hd: hd.map(x => ({ ...x, con_hieu_luc: !x.thu_hoi_luc && +x.het_han > bay0 && x.nguoi_con_quyen })), danh_ba };
+    },
+    // Admin thu hồi liên kết HĐ (theo mã, hoặc mọi liên kết của 1 người). Cấp lại = người đó bấm liên kết lại ở app HĐ.
+    lk_thu_hoi: async (ctx, c, b) => {
+      const u = chiAdmin(ctx, b.token), id = String(b.id ?? ''), ten = String(b.username ?? '').trim();
+      if (!id && !ten) return { ok: false, error: 'Thiếu mã liên kết hoặc tên người dùng' };
+      const { rowCount } = await c.query("UPDATE hd_lien_ket SET thu_hoi_luc=$3, thu_hoi_boi=$4 WHERE thu_hoi_luc IS NULL AND (id=$1 OR ($2 <> '' AND lower(username)=lower($2)))", [id, ten, new Date(bay()), u.username]);
+      ctx.__goi('appendAuditLog', ['hd_thu_hoi', u.username, 'hd_lien_ket', ten || id.slice(0, 8), 'thu hồi ' + rowCount + ' liên kết HĐ']);
+      return { ok: true, so: rowCount };
+    },
+    // Admin: tính / ngừng tính 1 người trong danh bạ (KPI, danh sách người KS). Ngừng tính → thu hồi luôn liên kết HĐ của họ.
+    danh_ba_dat: async (ctx, c, b) => {
+      const u = chiAdmin(ctx, b.token), ten = String(b.username ?? '').trim(), v = b.active === true;
+      if (!ten) return { ok: false, error: 'Thiếu tên người dùng' };
+      if (!v && ten.toLowerCase() === u.username.toLowerCase()) return { ok: false, error: 'Không tự ngừng tính chính mình' };
+      const doi = datActive(ctx, ten, v, u.username, 'admin đặt');
+      // admin tự đặt: máy chủ không tự bật lại khi người đó đăng nhập
+      await c.query('UPDATE nguoi_tk SET tat_danh_ba=false WHERE lower(username)=lower($1)', [ten]);
+      let so = 0;
+      if (!v) so = (await c.query('UPDATE hd_lien_ket SET thu_hoi_luc=$2, thu_hoi_boi=$3 WHERE thu_hoi_luc IS NULL AND lower(username)=lower($1)', [ten, new Date(bay()), u.username])).rowCount;
+      return { ok: true, doi, thu_hoi: so };
+    },
     may_chu: async (ctx, c, b) => {
       const u = ctx.__goi('verifyToken', [b.token]);
       const { rows: [r] } = await c.query('SELECT ket_thuc FROM sync_runs WHERE ok ORDER BY id DESC LIMIT 1');
@@ -144,16 +206,61 @@ export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY
   const bay = () => (DateLop || Date).now();
   const nho = new Map(), hanTK = new Map();
   const ghiHan = (t, giay, nhoMay) => { if (hanTK.size > 5000) hanTK.clear(); hanTK.set(t, { het: bay() + Math.max(60, Number(giay) || 0) * 1000, nho: nhoMay === true }); };
+  // ===== Trạng thái người dùng theo taikhoan (bảng nguoi_tk) =====
+  // API nội bộ taikhoan chỉ kiểm được người dùng QUA token phiên (whoami), không có lệnh hỏi theo tên. Nên máy chủ ghi lại
+  // kết quả gần nhất: whoami được → con_quyen; một phiên Kế hoạch đã cấp bị taikhoan từ chối TRƯỚC hạn (khoá, bỏ quyền, đặt lại /
+  // đổi MK ở nơi khác) → mất quyền, tắt dòng danh bạ, mọi token liên kết HĐ của người đó ngừng chạy — tới khi whoami được lại.
+  const daXacNhan = new Map();
+  /** Thân danh bạ: bật/tắt dòng sheet taikhoan ngoài lệnh API. → true nếu có đổi. */
+  const datDanhBa = (ten, v, lyDo) => lanLuot(async () => {
+    let doi = false; const f = ctx => { doi = datActive(ctx, ten, v, 'may-chu', lyDo); };
+    try { await chay(f, true); } catch (e) { if (!e.canGhi) throw e; await chay(f, false); }
+    return doi;
+  }).catch(e => { nhatKy('danh bạ: ' + e.message); return false; });
+  async function ghiPhien(token, ten, giay, xoaCu) {
+    if (xoaCu) await pool.query('DELETE FROM phien_tk WHERE lower(username)=lower($1)', [ten]);
+    await pool.query('DELETE FROM phien_tk WHERE het_han < $1', [new Date(bay())]);
+    await pool.query('INSERT INTO phien_tk(bam, username, het_han) VALUES ($1,$2,$3) ON CONFLICT (bam) DO UPDATE SET username=$2, het_han=$3',
+      [sha(token), String(ten), new Date(bay() + Math.max(60, Number(giay) || 0) * 1000)]);
+  }
+  async function conQuyen(u) {
+    const ten = String(u.ten_dang_nhap), vt = String(u.vai_tro || ''), ht = String(u.ho_ten || ''), e = daXacNhan.get(ten);
+    if (e && e.vt === vt && e.ht === ht && e.t > bay() - 600e3) return;
+    const { rows: [cu] } = await pool.query('SELECT tat_danh_ba FROM nguoi_tk WHERE username=$1', [ten]);
+    await pool.query(`INSERT INTO nguoi_tk(username, vai_tro, ho_ten, con_quyen, xac_nhan_luc) VALUES ($1,$2,$3,true,$4)
+      ON CONFLICT (username) DO UPDATE SET vai_tro=$2, ho_ten=$3, con_quyen=true, xac_nhan_luc=$4, tat_danh_ba=false`, [ten, vt, ht, new Date(bay())]);
+    if (daXacNhan.size > 5000) daXacNhan.clear();
+    daXacNhan.set(ten, { vt, ht, t: bay() });
+    if (cu?.tat_danh_ba) await datDanhBa(ten, true, 'taikhoan xác nhận lại còn quyền');
+  }
+  async function phienBiTuChoi(token) {
+    const { rows: [h] } = await pool.query('DELETE FROM phien_tk WHERE bam=$1 RETURNING username, het_han', [sha(token)]);
+    if (!h || +h.het_han <= bay() + 60e3) return;                     // hết hạn tự nhiên: không phải mất quyền
+    daXacNhan.delete(h.username);
+    const { rowCount } = await pool.query('UPDATE nguoi_tk SET con_quyen=false, mat_luc=$2 WHERE username=$1 AND con_quyen', [h.username, new Date(bay())]);
+    if (rowCount && await datDanhBa(h.username, false, 'phiên taikhoan bị thu hồi trước hạn (khoá / bỏ quyền / đổi mật khẩu)'))
+      await pool.query('UPDATE nguoi_tk SET tat_danh_ba=true WHERE username=$1', [h.username]);
+  }
+  /** Token liên kết HĐ: chữ ký + hạn (hd-token.mjs) → còn trong CSDL, chưa thu hồi → người cấp còn quyền theo taikhoan (nguoi_tk). */
+  async function xacThucHd(token) {
+    const p = docHd(khoaHD, token, bay());
+    if (!p) return null;
+    const { rows: [r] } = await pool.query(`SELECT l.username, l.het_han, l.thu_hoi_luc, n.vai_tro, n.ho_ten, n.con_quyen
+      FROM hd_lien_ket l LEFT JOIN nguoi_tk n ON n.username = l.username WHERE l.id=$1`, [p.j]);
+    if (!r || r.thu_hoi_luc || r.username !== p.u || +r.het_han <= bay() || r.con_quyen !== true) return null;
+    return { token, hd: true, user: { ten_dang_nhap: r.username, ho_ten: r.ho_ten || r.username, vai_tro: r.vai_tro }, het_han: +r.het_han, remember: false };
+  }
   /** → { token, user, het_han } hoặc null (token sai / hết hạn / bị khoá / bị bỏ quyền). Lỗi kết nối taikhoan → ném. */
   async function xacThuc(token) {
+    if (laTokenHd(token)) return xacThucHd(token);
     if (!laTokenTK(token)) return null;
     const e = nho.get(token);
     if (e && e.het > bay()) return e.n;
-    const goc = token.replace(/^hd\./, '');
-    const user = await tk.whoami(goc);
-    if (!user) { nho.delete(token); hanTK.delete(goc); return null; }
+    const user = await tk.whoami(token);
+    if (!user) { nho.delete(token); hanTK.delete(token); await phienBiTuChoi(token); return null; }
+    await conQuyen(user);
     if (nho.size > 5000) nho.clear();
-    const h = hanTK.get(goc), n = { token, user, het_han: h ? h.het : bay() + 30 * 60 * 1000, remember: h ? h.nho : true };
+    const h = hanTK.get(token), n = { token, user, het_han: h ? h.het : bay() + 30 * 60 * 1000, remember: h ? h.nho : true };
     nho.set(token, { n, het: bay() + nhoGiay * 1000 });
     return n;
   }
@@ -177,7 +284,7 @@ export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY
     if (lenh === 'login' || lenh === 'sso_exchange') {
       const r = lenh === 'login' ? await tk.login(String(b.username ?? '').trim(), String(b.password ?? ''), { ip }) : await tk.exchange(String(b.ma ?? ''));
       if (r && r.status === 'ok' && r.token && r.user) {
-        ghiHan(r.token, r.het_han_giay, b.remember); await ghiDanhBa(r.user);
+        ghiHan(r.token, r.het_han_giay, b.remember); await ghiPhien(r.token, r.user.ten_dang_nhap, r.het_han_giay); await conQuyen(r.user); await ghiDanhBa(r.user);
         return { ma: 200, than: JSON.stringify(veMay(r, b)) };
       }
       // Mật khẩu tạm: đổi ở trang đăng nhập chung của taikhoan rồi quay về login.html?ma=…
@@ -186,9 +293,9 @@ export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY
     }
     // change_password: đổi ở taikhoan (mật khẩu dùng chung mọi app), cấp token mới
     const n = await xacThuc(b.token);
-    if (!n || n.token.startsWith('hd.')) return loi(HET);
+    if (!n || n.hd) return loi(HET);
     const r = await tk.changePassword(n.user.ten_dang_nhap, String(b.current_password ?? ''), String(b.new_password ?? ''), { ip });
-    if (r && r.status === 'ok' && r.token) { nho.delete(b.token); ghiHan(r.token, r.het_han_giay, n.remember); return { ma: 200, than: JSON.stringify({ ok: true, message: 'Đã đổi mật khẩu', token: r.token, expires_at: hanTK.get(r.token).het, remember: n.remember }) }; }
+    if (r && r.status === 'ok' && r.token) { nho.delete(b.token); ghiHan(r.token, r.het_han_giay, n.remember); await ghiPhien(r.token, n.user.ten_dang_nhap, r.het_han_giay, true); return { ma: 200, than: JSON.stringify({ ok: true, message: 'Đã đổi mật khẩu', token: r.token, expires_at: hanTK.get(r.token).het, remember: n.remember }) }; }
     return loiTK(r);
   }
   const saiIp = new Dem(DateLop ? DateLop.now : undefined);
@@ -211,14 +318,14 @@ export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY
     }
     if (lenh !== 'reset_own_password' && b.token !== undefined) {
       try { nguoi = await xacThuc(b.token); } catch (e) { nhatKy('taikhoan whoami: ' + e.message); return loi('Máy chủ tài khoản đang bận, thử lại sau ít phút', 503); }
-      if (!nguoi) return loi(HET);   // sai / hết hạn / bị khoá / bị bỏ quyền ở taikhoan → app đăng xuất
+      if (!nguoi) return loi(laTokenHd(b.token) ? HET_HD : HET);   // sai / hết hạn / bị khoá / bị bỏ quyền ở taikhoan → app đăng xuất
     } else if (lenh !== 'reset_own_password' && b.token === undefined && Object.hasOwn(RIENG, lenh)) return loi('missing token');
     if (dangCho >= MAX_CHO) return loi('Máy chủ đang bận, thử lại sau ít phút', 503);
     const viec = Object.hasOwn(RIENG, lenh)
       ? async (ctx, c) => JSON.stringify(await RIENG[lenh](ctx, c, b))
       : async ctx => ctx.doPost({ postData: { contents: than } });
     const chayN = (d) => chay(viec, d, nguoi);
-    const chiDoc = CHI_DOC.has(lenh) || lenh === 'may_chu' || lenh === 'xd_list';
+    const chiDoc = CHI_DOC.has(lenh);
     dangCho++;
     try {
       const kq = { ma: 200, than: await lanLuot(async () => {
@@ -257,7 +364,7 @@ export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY
     const xt = q.headers['x-token'];
     // Thân lớn (ảnh) chỉ nhận khi token ở header là phiên taikhoan còn hiệu lực (whoami trước khi đọc thân)
     q.pause();
-    (laTokenTK(xt) ? xacThuc(xt).catch(() => null) : Promise.resolve(null)).then(x => nhan(q, r, tra, !!x));
+    (laTokenTK(xt) || laTokenHd(xt) ? xacThuc(xt).catch(() => null) : Promise.resolve(null)).then(x => nhan(q, r, tra, !!x));
   });
   function nhan(q, r, tra, that) {
     const loai = that ? 'that' : 'an', tran = that ? MAX_BODY : MAX_AN_DANH, tranTong = that ? MAX_DANG_NHAN : MAX_NHAN_AN_DANH;

@@ -75,14 +75,15 @@ test('đổi mật khẩu đi qua taikhoan; token cũ hết hiệu lực; quản
   assert.match((await app.post({ action: 'reset_own_password', username: 'ktv01' })).error, /tắt/);
 });
 
-test('token liên kết HĐ = phiên taikhoan có phạm vi hd: chỉ đủ cho lệnh HĐ, khoá ở taikhoan thì chết', async t => {
+test('token liên kết HĐ là token riêng của máy chủ (không chứa phiên taikhoan); khoá ở taikhoan → chết', async t => {
   const app = await moApp({ nhoGiay: 0 }); t.after(() => app.dong());
   const A = (await app.post({ action: 'login', username: 'admin', password: MK.admin })).token;
-  const h = await app.post({ action: 'hd_link', token: A }); assert.equal(h.ok, true); assert.ok(h.token.startsWith('hd.'));
+  const h = await app.post({ action: 'hd_link', token: A }); assert.equal(h.ok, true); assert.match(h.token, /^khd1\./); assert.ok(!h.token.includes(A));
   assert.equal((await app.post({ action: 'hd_info', token: h.token, phuong: 'X' })).ok, true);
   assert.match((await app.post({ action: 'users', token: h.token })).error, /phạm vi/);
   assert.match((await app.post({ action: 'change_password', token: h.token, current_password: MK.admin, new_password: 'Moi!2027abc' })).error, HET);
-  app.tk.khoa('admin'); assert.match((await app.post({ action: 'hd_info', token: h.token, phuong: 'X' })).error, HET);
+  app.tk.khoa('admin'); assert.match((await app.post({ action: 'list', token: A, type: 'tc_noi' })).error, HET);
+  assert.match((await app.post({ action: 'hd_info', token: h.token, phuong: 'X' })).error, HET);
 });
 
 test('taikhoan không trả lời → báo bận (503), không cho vào', async t => {

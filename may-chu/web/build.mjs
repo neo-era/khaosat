@@ -42,7 +42,7 @@ thay('js/utils.js', "  const u = String(url == null ? '' : url).trim();", "  con
 const pb = (doc('sw.js').match(/khaosat-(v\d+)/) || [])[1];
 thay('sw.js', /const CACHE_NAME = '[^']+'/, `const CACHE_NAME = 'khaosat-${pb}-mc1-${sha.slice(0, 7)}'`);
 thay('sw.js', "  if (url.includes('script.google.com') ||", "  const dg = new URL(url);\n  if (dg.origin === location.origin && (/^\\/(api|anh|healthz)\\b/.test(dg.pathname))) return;\n  if (event.request.method !== 'GET') return;\n  if (url.includes('script.google.com') ||");
-thay('sw.js', "  './js/offline-queue.js'\n];", "  './js/offline-queue.js',\n  './css/tailwind.css', './css/style.css', './xungdot.html', './js/xungdot.js', './js/may-chu.js',\n" +
+thay('sw.js', "  './js/offline-queue.js'\n];", "  './js/offline-queue.js',\n  './css/tailwind.css', './css/style.css', './xungdot.html', './js/xungdot.js', './lienket.html', './js/lienket.js', './js/may-chu.js',\n" +
   [...new Set(Object.values(TV))].map(v => `  './vendor/${path.basename(v)}'`).join(',\n') + "\n];");
 // Mở form.html?type=… khi mất mạng: bỏ phần ?… khi tìm trang đã lưu
 thay('sw.js', "  event.respondWith(\n    caches.match(event.request).then(cached => {\n      const fetchPromise", "  event.respondWith(\n    caches.match(event.request, { ignoreSearch: event.request.mode === 'navigate' }).then(cached => {\n      const fetchPromise");
@@ -52,7 +52,7 @@ for (const f of ['recent.html', 'bangron.html', 'bbht.html']) ghi(f, doc(f).repl
 thay('manifest.json', '"orientation": "portrait"', '"orientation": "any"');
 
 // Trang riêng của bản máy chủ
-for (const f of ['xungdot.html', 'xungdot.js', 'may-chu.js', 'may-chu-taikhoan.js']) fs.copyFileSync(path.join(W, f), path.join(ra, f.endsWith('.html') ? f : 'js/' + f));
+for (const f of ['xungdot.html', 'xungdot.js', 'lienket.html', 'lienket.js', 'may-chu.js', 'may-chu-taikhoan.js']) fs.copyFileSync(path.join(W, f), path.join(ra, f.endsWith('.html') ? f : 'js/' + f));
 thay('index.html', '</body>', '<script type="module" src="js/may-chu.js"></script>\n</body>');
 thay('login.html', '</body>', '<p class="fixed bottom-0 inset-x-0 text-center text-xs text-gray-700 p-3">Bản máy chủ LAVIPCO. Dữ liệu nhập ở đây không hiện ở bản cũ.</p>\n</body>');
 // Tài khoản dùng chung taikhoan.lavipco.com (docs/accounts-tich-hop.md của lighting-survey): không còn tài khoản riêng
