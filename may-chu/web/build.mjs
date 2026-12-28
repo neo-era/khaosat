@@ -52,9 +52,17 @@ for (const f of ['recent.html', 'bangron.html', 'bbht.html']) ghi(f, doc(f).repl
 thay('manifest.json', '"orientation": "portrait"', '"orientation": "any"');
 
 // Trang riêng của bản máy chủ
-for (const f of ['xungdot.html', 'xungdot.js', 'may-chu.js']) fs.copyFileSync(path.join(W, f), path.join(ra, f.endsWith('.html') ? f : 'js/' + f));
+for (const f of ['xungdot.html', 'xungdot.js', 'may-chu.js', 'may-chu-taikhoan.js']) fs.copyFileSync(path.join(W, f), path.join(ra, f.endsWith('.html') ? f : 'js/' + f));
 thay('index.html', '</body>', '<script type="module" src="js/may-chu.js"></script>\n</body>');
 thay('login.html', '</body>', '<p class="fixed bottom-0 inset-x-0 text-center text-xs text-gray-700 p-3">Bản máy chủ LAVIPCO. Dữ liệu nhập ở đây không hiện ở bản cũ.</p>\n</body>');
+// Tài khoản dùng chung taikhoan.lavipco.com (docs/accounts-tich-hop.md của lighting-survey): không còn tài khoản riêng
+const TK = 'https://taikhoan.lavipco.com', TK_CHUNG = TK + '/dang-nhap?app=kehoach&quay_ve=' + encodeURIComponent('https://kehoach.lavipco.com/login.html');
+thay('login.html', "    const existing = getCurrentUser();", "    import { vaoBangMa, trangDangNhapChung } from './js/may-chu-taikhoan.js';\n    if (await vaoBangMa()) throw new Error('đang chuyển trang');\n    const existing = getCurrentUser();");
+thay('login.html', "        } catch (err) {\n          showError(String(err.message || err));", "        } catch (err) {\n          if (/Mật khẩu tạm/.test(String(err && err.message))) { location.href = trangDangNhapChung(); return; }\n          showError(String(err.message || err));");
+thay('login.html', 'Bản máy chủ LAVIPCO. Dữ liệu nhập ở đây không hiện ở bản cũ.</p>', `Bản máy chủ LAVIPCO. Dữ liệu nhập ở đây không hiện ở bản cũ.<br>Đăng nhập bằng tài khoản LAVIPCO (cấp tại taikhoan.lavipco.com) · <a class="underline text-blue-700" href="${TK_CHUNG}">Trang đăng nhập chung</a></p>`);
+thay('index.html', '<a href="users.html" class="mi">', `<a href="${TK}/" class="mi">`);
+thay('users.html', '</head>', `  <script>location.replace('${TK}/');</script>\n</head>`);
+thay('sw.js', "'./js/may-chu.js',", "'./js/may-chu.js', './js/may-chu-taikhoan.js',");
 
 fs.writeFileSync(path.join(W, '.tw.cjs'), `module.exports={content:[${JSON.stringify(ra + '/*.html')},${JSON.stringify(ra + '/js/*.js')}]}`);
 fs.writeFileSync(path.join(W, '.tw.css'), '@tailwind base;@tailwind components;@tailwind utilities;');

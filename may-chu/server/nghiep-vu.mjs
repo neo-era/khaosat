@@ -29,6 +29,33 @@ const THEM = `
 ;weeklyBackup = function () { return { ok: true, backup_id: 'may-chu', file_name: 'sao lưu hằng đêm trên máy chủ' }; };
 deriveHash = __bam;
 this.__goi = function (ten, args) { return ({ verifyToken, can, setPassword, appendAuditLog })[ten].apply(null, args); };
+// ===== Tài khoản dùng chung (taikhoan.lavipco.com) =====
+// Bản máy chủ không giữ mật khẩu. app.mjs đã gọi whoami cho token của yêu cầu và đặt __nguoi = { token, user, het_han };
+// mọi chỗ nghiệp vụ gọi verifyToken() đều nhận người dùng + vai trò lấy từ taikhoan. Token kiểu cũ (v2) bị từ chối.
+(function () {
+  var HET = 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại';
+  var QL = 'Tài khoản được cấp và quản lý tại ' + __taikhoan + ' — liên hệ quản trị hệ thống.';
+  verifyToken = function (token) {
+    if (!token) throw new Error('missing token');
+    var n = globalThis.__nguoi;
+    if (!n || n.token !== String(token)) throw new Error(HET);
+    var u = n.user;
+    return { username: String(u.ten_dang_nhap), role: String(u.vai_tro || ''), full_name: String(u.ho_ten || u.ten_dang_nhap),
+      must_change: false, remember: n.remember === true, issued_at: Date.now(), scope: String(token).indexOf('hd.') === 0 ? HD_SCOPE : '' };
+  };
+  // refresh / đổi MK / liên kết HĐ: trả lại chính token taikhoan (hạn do taikhoan quyết, 12 giờ). Token HĐ = 'hd.' + token.
+  generateToken = function (username, remember, issuedAt, opts) {
+    var n = globalThis.__nguoi;
+    if (!n) throw new Error(HET);
+    var goc = n.token.replace(/^hd\./, '');
+    return { token: (opts && opts.scope ? 'hd.' : '') + goc, expires_at: n.het_han };
+  };
+  tokenScope_ = function (token) { return String(token || '').indexOf('hd.') === 0 ? HD_SCOPE : ''; };
+  handleLogin = function () { return { ok: false, error: 'Sai tên đăng nhập hoặc mật khẩu' }; };
+  handleChangePassword = function () { return { ok: false, error: 'Đổi mật khẩu tại ' + __taikhoan }; };
+  handleResetPassword = handleUserCreate = handleUserUpdate = function () { return { ok: false, error: QL }; };
+  setPassword = function () { throw new Error(QL); };
+})();
 `;
 
 export function napMa(tep) {
@@ -79,7 +106,7 @@ export function taoNguCanh(ma, m) {
   const ctx = {
     Date: DateLop, Logger: { log() {} }, console: { log() {}, warn() {}, error: e => m.nhatKy?.(e) },
     __laAnhMayChu: u => u.startsWith(goc + '/anh?id=') && /^[A-Za-z0-9_-]{10,100}$/.test(u.slice(goc.length + 8)),
-    __urlAnh: id => goc + '/anh?id=' + id, __goc: goc,
+    __urlAnh: id => goc + '/anh?id=' + id, __goc: goc, __taikhoan: m.taikhoanUrl || 'https://taikhoan.lavipco.com', __nguoi: m.nguoi || null,
     __bam: (mk, salt, vong) => {
       const k = Buffer.from(tt.PWD_PEPPER || tt.AUTH_SALT, 'utf8');
       let c = crypto.createHmac('sha256', k).update(String(mk) + salt, 'utf8').digest();

@@ -1,3 +1,4 @@
+import vm from 'node:vm';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,6 +9,7 @@ import pg from 'pg';
 import { Kho } from './kho.mjs';
 import { napMa, taoNguCanh, Dem, tenTep } from './nghiep-vu.mjs';
 import { giai } from './khoa.mjs';
+import tkLib from './taikhoan-client.cjs';
 
 const DAY = path.dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 20 * 1024 * 1024;           // chỉ khi kèm token hợp lệ ở header X-Token
@@ -17,7 +19,14 @@ const CHI_ADMIN = new Set(['taikhoan', 'phan quyen', 'KPI_Targets', 'notificatio
 const CHI_DOC = new Set(['refresh', 'list', 'kpi', 'report', 'users', 'docs_list', 'schedule_list', 'export_raw', 'photo_base64', 'check_dup', 'hd_info']);
 const loi = (s, ma = 200) => ({ ma, than: JSON.stringify({ ok: false, error: s }) });
 
-export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY, '../nguon/Code.gs'), DateLop, nhatKy = () => {}, guiMail = true }) {
+export const TAIKHOAN = 'https://taikhoan.lavipco.com';
+/** Token của taikhoan (dạng v1.<…>.<…>), có thể kèm tiền tố 'hd.' (token cấp cho app Quản lý HĐ). Chỉ kiểm dạng — chữ ký do taikhoan kiểm qua whoami. */
+export const laTokenTK = t => typeof t === 'string' && /^(hd\.)?v1\.[A-Za-z0-9_-]{10,600}\.[A-Za-z0-9_-]{43}$/.test(t);
+const HET = 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại';
+
+export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY, '../nguon/Code.gs'), DateLop, nhatKy = () => {}, guiMail = true, tk, nhoGiay = 20 }) {
+  // Tài khoản dùng chung: đăng nhập + kiểm phiên đều hỏi taikhoan (API nội bộ accounts-admin:3101), app không giữ mật khẩu
+  tk ||= tkLib.createClient({ app: 'kehoach', keyFile: process.env.TAIKHOAN_APP_KEY_FILE || '/run/secrets/acc_app_kehoach_key' });
   if (!biMat?.AUTH_SALT || biMat.AUTH_SALT.length < 32) throw new Error('Thiếu AUTH_SALT (≥ 32 ký tự)');
   const pool = new pg.Pool({ connectionString: dsn, max: 5 });
   pool.on('error', e => nhatKy('pg: ' + e.message));
@@ -27,14 +36,14 @@ export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY
   let hang = Promise.resolve();                       // xử lý lần lượt từng yêu cầu
   const lanLuot = f => { const p = hang.then(f, f); hang = p.catch(() => {}); return p; };
 
-  async function chay(viec, chiDoc) {
+  async function chay(viec, chiDoc, nguoi = null) {
     const c = await pool.connect();
     try {
       await c.query(chiDoc ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'BEGIN');
       // Khoá phiên bản: job nhập từ Sheet và API không bao giờ ghi chen nhau
       if (!chiDoc) await c.query('SELECT rev FROM phien_ban FOR UPDATE');
       if (await kho.nap(c)) { dem.remove('hd_data'); for (const k of [...dem.m.keys()]) if (/^(hd_idx|cid_)/.test(k)) dem.remove(k); }
-      const kq = await viec(taoNguCanh(ma, { kho, dem, biMat, goc, thuMucAnh, DateLop, guiMail, nhatKy: e => nhatKy('nghiệp vụ: ' + (e?.message || e)) }), c);
+      const kq = await viec(taoNguCanh(ma, { kho, dem, biMat, goc, thuMucAnh, DateLop, guiMail, nguoi, taikhoanUrl: TAIKHOAN, nhatKy: e => nhatKy('nghiệp vụ: ' + (e?.message || e)) }), c);
       if (kho.bay) {
         if (chiDoc) throw Object.assign(new Error('can-ghi'), { canGhi: true });
         const rev = await kho.ghi(c);
@@ -131,14 +140,57 @@ export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY
     }
   };
 
-  /** Kiểm nhanh chữ ký + hạn token, không đụng CSDL (chặn sớm yêu cầu ẩn danh). */
-  const tokenThat = t => {
-    try {
-      const p = Buffer.from(String(t), 'base64url').toString('utf8').split('|'), ky = p.pop();
-      const d = crypto.createHmac('sha256', biMat.AUTH_SALT).update(p.join('|'), 'utf8').digest('hex');
-      return p[0] === 'v2' && ky.length === d.length && crypto.timingSafeEqual(Buffer.from(ky), Buffer.from(d)) && Number(p[2]) > (DateLop || Date).now();
-    } catch { return false; }
-  };
+  // ===== Phiên taikhoan: whoami ở mỗi yêu cầu cần quyền, nhớ tối đa nhoGiay giây (tài liệu cho phép ≤ 60) =====
+  const bay = () => (DateLop || Date).now();
+  const nho = new Map(), hanTK = new Map();
+  const ghiHan = (t, giay, nhoMay) => { if (hanTK.size > 5000) hanTK.clear(); hanTK.set(t, { het: bay() + Math.max(60, Number(giay) || 0) * 1000, nho: nhoMay === true }); };
+  /** → { token, user, het_han } hoặc null (token sai / hết hạn / bị khoá / bị bỏ quyền). Lỗi kết nối taikhoan → ném. */
+  async function xacThuc(token) {
+    if (!laTokenTK(token)) return null;
+    const e = nho.get(token);
+    if (e && e.het > bay()) return e.n;
+    const goc = token.replace(/^hd\./, '');
+    const user = await tk.whoami(goc);
+    if (!user) { nho.delete(token); hanTK.delete(goc); return null; }
+    if (nho.size > 5000) nho.clear();
+    const h = hanTK.get(goc), n = { token, user, het_han: h ? h.het : bay() + 30 * 60 * 1000, remember: h ? h.nho : true };
+    nho.set(token, { n, het: bay() + nhoGiay * 1000 });
+    return n;
+  }
+  const veMay = (r, b) => ({ ok: true, token: r.token, username: r.user.ten_dang_nhap, full_name: r.user.ho_ten || r.user.ten_dang_nhap, role: r.user.vai_tro,
+    must_change: false, remember: b.remember === true, expires_at: hanTK.get(r.token).het });
+  /** Danh bạ người khảo sát (sheet taikhoan, không mật khẩu): thêm người mới đăng nhập lần đầu để danh sách / KPI có tên. */
+  const ghiDanhBa = u => lanLuot(async () => {
+    const f = ctx => {
+      const ss = ctx.SpreadsheetApp.openById();
+      let sh = ss.getSheetByName('taikhoan');
+      if (!sh) { sh = ss.insertSheet('taikhoan'); sh.appendRow(JSON.parse(vm.runInContext('JSON.stringify(TAIKHOAN_HEADER)', ctx))); }
+      const [h, ...r] = sh.getDataRange().getValues(), iu = h.indexOf('username');
+      if (iu < 0 || r.some(x => String(x[iu]).trim().toLowerCase() === String(u.ten_dang_nhap).toLowerCase())) return;
+      sh.appendRow(h.map(k => ({ username: u.ten_dang_nhap, full_name: u.ho_ten || u.ten_dang_nhap, role: u.vai_tro, active: true, created_at: new Date() })[k] ?? ''));
+    };
+    try { await chay(f, true); } catch (e) { if (!e.canGhi) throw e; await chay(f, false); }
+  }).catch(e => nhatKy('danh bạ: ' + e.message));
+  const loiTK = r => loi((r && r.message) || 'Máy chủ tài khoản đang bận, thử lại sau ít phút');
+  /** Lệnh tài khoản: chuyển cho taikhoan, không vào mã nghiệp vụ. */
+  async function lenhTaiKhoan(lenh, b, ip) {
+    if (lenh === 'login' || lenh === 'sso_exchange') {
+      const r = lenh === 'login' ? await tk.login(String(b.username ?? '').trim(), String(b.password ?? ''), { ip }) : await tk.exchange(String(b.ma ?? ''));
+      if (r && r.status === 'ok' && r.token && r.user) {
+        ghiHan(r.token, r.het_han_giay, b.remember); await ghiDanhBa(r.user);
+        return { ma: 200, than: JSON.stringify(veMay(r, b)) };
+      }
+      // Mật khẩu tạm: đổi ở trang đăng nhập chung của taikhoan rồi quay về login.html?ma=…
+      if (r && r.status === 'must_change_password') return loi('Mật khẩu tạm — cần đổi mật khẩu ở trang tài khoản LAVIPCO');
+      return lenh === 'login' ? loiTK(r) : loi('Mã đăng nhập không hợp lệ hoặc đã hết hạn — đăng nhập lại');
+    }
+    // change_password: đổi ở taikhoan (mật khẩu dùng chung mọi app), cấp token mới
+    const n = await xacThuc(b.token);
+    if (!n || n.token.startsWith('hd.')) return loi(HET);
+    const r = await tk.changePassword(n.user.ten_dang_nhap, String(b.current_password ?? ''), String(b.new_password ?? ''), { ip });
+    if (r && r.status === 'ok' && r.token) { nho.delete(b.token); ghiHan(r.token, r.het_han_giay, n.remember); return { ma: 200, than: JSON.stringify({ ok: true, message: 'Đã đổi mật khẩu', token: r.token, expires_at: hanTK.get(r.token).het, remember: n.remember }) }; }
+    return loiTK(r);
+  }
   const saiIp = new Dem(DateLop ? DateLop.now : undefined);
   const dangNhan = { that: 0, an: 0 }; let dangCho = 0;
 
@@ -147,26 +199,32 @@ export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY
     try { b = JSON.parse(than); } catch { return loi('invalid JSON body'); }
     if (!b || typeof b !== 'object' || Array.isArray(b)) return loi('invalid JSON body');
     const lenh = String(b.action);
-    if (lenh === 'login') {
-      if (String(b.username ?? '').length > 64 || String(b.password ?? '').length > 200) return loi('Sai tên đăng nhập hoặc mật khẩu');
-      if (Number(saiIp.get(ip) || 0) >= 100) return loi('Sai mật khẩu quá nhiều lần từ mạng này. Thử lại sau 15 phút.');
-    } else if (lenh !== 'reset_own_password' && b.token !== undefined && !tokenThat(b.token)) {
-      // sai/hết hạn: trả đúng câu của mã nghiệp vụ, không vào hàng chờ
-      const p = Buffer.from(String(b.token), 'base64url').toString('utf8').split('|');
-      return loi(p[0] !== 'v2' || p.length < 7 ? 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại' : Number(p[2]) < (DateLop || Date).now() ? 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại' : 'invalid token signature');
+    let nguoi = null;
+    if (lenh === 'login' || lenh === 'sso_exchange' || lenh === 'change_password') {
+      if (String(b.username ?? '').length > 64 || String(b.password ?? '').length > 200 || String(b.ma ?? '').length > 200) return loi('Sai tên đăng nhập hoặc mật khẩu');
+      if (lenh !== 'change_password' && Number(saiIp.get(ip) || 0) >= 100) return loi('Sai mật khẩu quá nhiều lần từ mạng này. Thử lại sau 15 phút.');
+      try {
+        const kq = await lenhTaiKhoan(lenh, b, ip);
+        if (lenh === 'login' && kq.than.startsWith('{"ok":false') && !kq.than.includes('Mật khẩu tạm')) { const e = saiIp.m.get(ip); if (saiIp.get(ip) === null) saiIp.put(ip, 1, 900); else e.v = String(Number(e.v) + 1); }   // cửa sổ cố định 15 phút
+        return kq;
+      } catch (e) { nhatKy('taikhoan ' + lenh + ': ' + e.message); return loi('Máy chủ tài khoản đang bận, thử lại sau ít phút', 503); }
+    }
+    if (lenh !== 'reset_own_password' && b.token !== undefined) {
+      try { nguoi = await xacThuc(b.token); } catch (e) { nhatKy('taikhoan whoami: ' + e.message); return loi('Máy chủ tài khoản đang bận, thử lại sau ít phút', 503); }
+      if (!nguoi) return loi(HET);   // sai / hết hạn / bị khoá / bị bỏ quyền ở taikhoan → app đăng xuất
     } else if (lenh !== 'reset_own_password' && b.token === undefined && Object.hasOwn(RIENG, lenh)) return loi('missing token');
     if (dangCho >= MAX_CHO) return loi('Máy chủ đang bận, thử lại sau ít phút', 503);
     const viec = Object.hasOwn(RIENG, lenh)
       ? async (ctx, c) => JSON.stringify(await RIENG[lenh](ctx, c, b))
       : async ctx => ctx.doPost({ postData: { contents: than } });
+    const chayN = (d) => chay(viec, d, nguoi);
     const chiDoc = CHI_DOC.has(lenh) || lenh === 'may_chu' || lenh === 'xd_list';
     dangCho++;
     try {
       const kq = { ma: 200, than: await lanLuot(async () => {
-        try { return await chay(viec, chiDoc); }
-        catch (e) { if (e.canGhi) return chay(viec, false); throw e; }
+        try { return await chayN(chiDoc); }
+        catch (e) { if (e.canGhi) return chayN(false); throw e; }
       }) };
-      if (lenh === 'login' && kq.than.startsWith('{"ok":false')) { const e = saiIp.m.get(ip); if (saiIp.get(ip) === null) saiIp.put(ip, 1, 900); else e.v = String(Number(e.v) + 1); }   // cửa sổ cố định 15 phút
       return kq;
     } catch (e) {
       if (Object.hasOwn(RIENG, lenh) && !e.code) return loi(e.message);
@@ -196,7 +254,13 @@ export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY
     if (u.pathname !== '/api' || q.method !== 'POST') return tra(404, '{"ok":false,"error":"not found"}');
     // Trang khác không được gọi hộ (không mở CORS)
     if (q.headers.origin && q.headers.origin !== goc) return tra(403, '{"ok":false,"error":"forbidden origin"}');
-    const that = tokenThat(q.headers['x-token']), loai = that ? 'that' : 'an', tran = that ? MAX_BODY : MAX_AN_DANH, tranTong = that ? MAX_DANG_NHAN : MAX_NHAN_AN_DANH;
+    const xt = q.headers['x-token'];
+    // Thân lớn (ảnh) chỉ nhận khi token ở header là phiên taikhoan còn hiệu lực (whoami trước khi đọc thân)
+    q.pause();
+    (laTokenTK(xt) ? xacThuc(xt).catch(() => null) : Promise.resolve(null)).then(x => nhan(q, r, tra, !!x));
+  });
+  function nhan(q, r, tra, that) {
+    const loai = that ? 'that' : 'an', tran = that ? MAX_BODY : MAX_AN_DANH, tranTong = that ? MAX_DANG_NHAN : MAX_NHAN_AN_DANH;
     if (Number(q.headers['content-length'] || 0) > tran) { r.setHeader('Connection', 'close'); return tra(413, '{"ok":false,"error":"Dữ liệu quá lớn"}'); }
     if (dangNhan[loai] > tranTong) { r.setHeader('Connection', 'close'); return tra(503, '{"ok":false,"error":"Máy chủ đang bận, thử lại sau ít phút"}'); }
     let n = 0, m = [], tinh = 0; const nha = () => { dangNhan[loai] -= tinh; tinh = 0; clearTimeout(hen); };
@@ -212,7 +276,8 @@ export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY
       const ip = String(q.headers['x-forwarded-for'] || q.socket.remoteAddress).split(',').pop().trim().slice(0, 64);
       api(than, ip).then(x => tra(x.ma, x.than));
     });
-  });
+    q.resume();
+  }
   may.requestTimeout = 120000; may.headersTimeout = 15000; may.maxConnections = 2000;
   return { may, pool, kho, api, chay: (f, d) => lanLuot(() => chay(f, d)), dong: async () => { await new Promise(x => may.close(x)); await pool.end(); } };
 }
@@ -227,8 +292,7 @@ export const docBiMat = (ten, batBuoc = true) => {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (new Date('2026-01-01').getTimezoneOffset() !== -420) throw new Error('Phải đặt TZ=Asia/Ho_Chi_Minh');
-  const pep = docBiMat('PWD_PEPPER', false);
-  const app = await taoApp({ dsn: docBiMat('DATABASE_URL'), biMat: { AUTH_SALT: docBiMat('AUTH_SALT'), ...(pep ? { PWD_PEPPER: pep } : {}) },
+  const app = await taoApp({ dsn: docBiMat('DATABASE_URL'), biMat: { AUTH_SALT: docBiMat('AUTH_SALT') },
     goc: process.env.GOC, thuMucAnh: process.env.THU_MUC_ANH || '/data/anh', guiMail: process.env.GUI_MAIL === '1', nhatKy: s => console.error(new Date().toISOString(), s) });
   app.may.listen(Number(process.env.PORT || 3000), () => console.log('kehoach API :3000'));
   for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => app.dong().then(() => process.exit(0)));

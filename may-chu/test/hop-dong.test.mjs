@@ -15,8 +15,8 @@ function chuan() {
     .replace(/\b([A-Z]{2,3}-\d{6}-)M?[0-9A-F]{4}\b/g, x => so('stt', x))
     .replace(/\b[0-9a-f]{8}\b/g, x => so('id', x))
     .replace(/^(\d{4}-\d\d-\d\d)T(\d\d:\d\d:\d\d)\.\d+Z$/, x => dd(x, '', 'yyyy-MM-dd HH:mm:ss'))
-    .replace(/^(\d{4}-\d\d-\d\d) 00:00:00$/, '$1').replace(/^(\d{4}-\d\d-\d\d \d\d:\d\d):00$/, '$1').replace(/^'/, '');
-  const di = v => v === null || v === undefined ? '' : Array.isArray(v) ? v.map(di) : typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().filter(k => !['token', 'fileId', 'base64', 'temp_password', 'password', 'new_password'].includes(k)).map(k => [chu(k), di(v[k])])) : chu(v);
+    .replace(/^(\d{4}-\d\d-\d\d) 00:00:00$/, '$1').replace(/^(\d{4}-\d\d-\d\d \d\d:\d\d):00$/, '$1').replace(/^'/, '').replace(/\.$/, '');   // thông báo của taikhoan có dấu chấm cuối
+  const di = v => v === null || v === undefined ? '' : Array.isArray(v) ? v.map(di) : typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().filter(k => !['token', 'fileId', 'base64', 'temp_password', 'password', 'new_password', 'expires_at', 'has_password'].includes(k)).map(k => [chu(k), di(v[k])])) : chu(v);
   return di;
 }
 
@@ -31,10 +31,12 @@ test('34 lệnh: bản máy chủ trả kết quả giống bản cũ', async t 
   class D extends Date { constructor(...a) { super(...(a.length ? a : [gs.clock.now])); } static now() { return gs.clock.now; } static [Symbol.hasInstance](x) { return Object.prototype.toString.call(x) === '[object Date]'; } }
   const app = await moApp({ DateLop: D }); t.after(() => app.dong());
   const A = chuan(), B = chuan(), da = new Set(); const S = { cu: {}, moi: {} };
-  const goi = async (ten, f) => {
+  // khacCoY: lệnh tài khoản — bản máy chủ cố ý khác (tài khoản dùng chung taikhoan.lavipco.com), kiểm riêng thay vì so
+  const goi = async (ten, f, khacCoY) => {
     const bc = f(S.cu), bm = f(S.moi); da.add(bc.action);
     app.kho.huy();                                    // ép nạp lại từ PostgreSQL trước mỗi lệnh → dữ liệu phải nằm thật trong CSDL
     const a = gs.post(bc), b = await app.post(bm);
+    if (khacCoY) { khacCoY(b, a); gs.clock.now += 61e3; return [a, b]; }
     assert.deepEqual(B(JSON.parse(JSON.stringify(b))), A(JSON.parse(JSON.stringify(a))), ten + ' lệch\n' + JSON.stringify(a).slice(0, 500) + '\n' + JSON.stringify(b).slice(0, 500));
     gs.clock.now += 61e3;
     return [a, b];
@@ -82,10 +84,10 @@ test('34 lệnh: bản máy chủ trả kết quả giống bản cũ', async t 
   await goi('export_raw', s => ({ action: 'export_raw', token: s.t, from: '2026-11-01', to: '2026-11-30' }));
   await goi('users', s => ({ action: 'users', token: s.t }));
   await goi('users ktv', s => ({ action: 'users', token: s.k }));
-  await goi('user_create', s => ({ action: 'user_create', token: s.t, username: 'ktv02', full_name: 'Trần B', role: 'user1', password: 'MatKhau!22' }));
-  await goi('user_update', s => ({ action: 'user_update', token: s.t, username: 'ktv02', full_name: 'Trần Bê', active: false }));
-  await goi('reset_password', s => ({ action: 'reset_password', token: s.t, username: 'demo', new_password: 'DemoMoi!33' }));
-  await goi('token demo chết', s => ({ action: 'list', token: s.d }));
+  await goi('user_create', s => ({ action: 'user_create', token: s.t, username: 'ktv02', full_name: 'Trần B', role: 'user1', password: 'MatKhau!22' }), (b, a) => { assert.equal(a.ok, true); assert.equal(b.ok, false); assert.match(b.error, /taikhoan\.lavipco\.com/); });
+  await goi('user_update', s => ({ action: 'user_update', token: s.t, username: 'ktv02', full_name: 'Trần Bê', active: false }), (b, a) => { assert.equal(a.ok, true); assert.equal(b.ok, false); assert.match(b.error, /taikhoan\.lavipco\.com/); });
+  await goi('reset_password', s => ({ action: 'reset_password', token: s.t, username: 'demo', new_password: 'DemoMoi!33' }), (b, a) => { app.tk.U.get('demo').phien++;   /* quản trị đặt lại MK demo ở taikhoan */ assert.equal(a.ok, true); assert.equal(b.ok, false); assert.match(b.error, /taikhoan\.lavipco\.com/); });
+  await goi('token demo chết', s => ({ action: 'list', token: s.d }), (b, a) => { assert.equal(a.ok, false); assert.equal(b.ok, false); assert.match(b.error, /đăng nhập lại/); });
   luu('doc', await goi('docs_create', s => ({ action: 'docs_create', token: s.t, title: 'NĐ thử', category: 'Tiêu chuẩn kỹ thuật', url: 'https://a.vn/x', description: 'm' })), r => r.id);
   await goi('docs_list', s => ({ action: 'docs_list', token: s.k }));
   await goi('docs_delete', s => ({ action: 'docs_delete', token: s.t, id: s.doc }));
@@ -107,8 +109,8 @@ test('34 lệnh: bản máy chủ trả kết quả giống bản cũ', async t 
   await goi('hd_info', s => ({ action: 'hd_info', token: s.k, phuong: 'Phường Bến Thành', type: 'tc_noi', tatCa: true }));
   await goi('hd_chon', s => ({ action: 'hd_chon', token: s.k, type: 'tc_noi', stt: s.tc_noi, hd: { goi: 'G1', nam: 2026, ds: [{ ma: 'HM186', heSo: 2 }] } }));
   await goi('list kèm hd', s => ({ action: 'list', token: s.t, type: 'tc_noi', hd: true }));
-  await goi('đổi mật khẩu', s => ({ action: 'change_password', token: s.k, current_password: MK.ktv01, new_password: 'KtvMoi!2027' }));
-  await goi('token cũ chết', s => ({ action: 'list', token: s.k }));
+  await goi('đổi mật khẩu', s => ({ action: 'change_password', token: s.k, current_password: MK.ktv01, new_password: 'KtvMoi!2027' }), (b, a) => { assert.equal(a.ok, true); assert.equal(b.ok, true); assert.equal(b.remember, a.remember); assert.equal(app.tk.U.get('ktv01').mk, 'KtvMoi!2027'); });
+  await goi('token cũ chết', s => ({ action: 'list', token: s.k }), (b, a) => { assert.equal(a.ok, false); assert.equal(b.ok, false); assert.match(b.error, /đăng nhập lại/); });
 
   const lenh = [...gs.doPost.toString().matchAll(/case '([a-z_]+)'/g)].map(m => m[1]);
   assert.equal(lenh.length, 34);
@@ -116,7 +118,8 @@ test('34 lệnh: bản máy chủ trả kết quả giống bản cũ', async t 
 
   // Nhật ký giống nhau, và ảnh tải được
   const { rows } = await app.pool.query("SELECT o FROM dong WHERE bang='Audit' ORDER BY thu_tu");
-  assert.deepEqual(rows.map(r => r.o[1]), gs.audit.map(a => a[0]));
+  const TK_LOG = ['user_create', 'user_update', 'reset_password', 'change_password'];
+  assert.deepEqual(rows.map(r => r.o[1]), gs.audit.map(a => a[0]).filter(x => !TK_LOG.includes(x)));
   const r = await fetch(app.url + S.moi.anh.slice(GOC.length)); assert.equal(r.status, 200); assert.deepEqual(Buffer.from(await r.arrayBuffer()), PNG);
   // Dữ liệu nằm trong CSDL
   assert.equal((await app.pool.query("SELECT count(*)::int n FROM dong WHERE bang='4, HKN'")).rows[0].n, 2);

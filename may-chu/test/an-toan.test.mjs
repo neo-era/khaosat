@@ -9,7 +9,7 @@ test('30 bản gửi cùng lúc + gửi trùng client_id: không mất, không t
   const kq = await Promise.all(Array.from({ length: 30 }, (_, i) => app.post({ action: 'submit', token: K, type: 'tc_noi', client_id: 'cid-' + String(i % 20).padStart(6, '0'), data: { ...D, 'Ghi chú': "'0123" } })));
   assert.ok(kq.every(r => r.ok)); assert.equal(new Set(kq.map(r => r.stt)).size, 20);
   await app.dong();
-  const b = await moApp({ dsn: app.dsn, seed: false }); t.after(() => b.dong());
+  const b = await moApp({ dsn: app.dsn, seed: false, tk: app.tk }); t.after(() => b.dong());
   assert.equal((await b.post({ action: 'list', token: K, type: 'tc_noi' })).total, 20, 'token và dữ liệu còn sau khởi động lại');
 });
 
@@ -25,7 +25,7 @@ test('CSDL lỗi giữa chừng: báo bận, không ghi nửa vời, sau đó ch
 test('token giả / token ký bằng khoá khác / nguồn lạ / thân hỏng đều bị từ chối', async t => {
   const app = await moApp(); t.after(() => app.dong());
   const cu = Buffer.from('v2|admin|9999999999999|1|1|1|' + 'a'.repeat(64)).toString('base64url');
-  assert.match((await app.post({ action: 'users', token: cu })).error, /signature/);
+  assert.match((await app.post({ action: 'users', token: cu })).error, /đăng nhập lại/);   // token kiểu cũ (v2) không còn dùng — chỉ nhận phiên taikhoan
   for (const l of ['users', 'export_raw', 'xd_list', 'xd_xu_ly', 'may_chu', '__proto__', 'constructor']) assert.equal((await app.post({ action: l })).ok, false, l);
   assert.equal((await app.post('{hỏng')).ok, false); assert.equal((await app.post('null')).ok, false); assert.equal((await app.post('[]')).ok, false);
   const r = await fetch(app.url + '/api', { method: 'POST', headers: { Origin: 'https://xau.example' }, body: '{}' }); assert.equal(r.status, 403);
@@ -33,20 +33,13 @@ test('token giả / token ký bằng khoá khác / nguồn lạ / thân hỏng �
   for (const p of ['/anh?id=../../etc/passwd', '/anh?id=', '/anh?id=KHONGCO123456', '/x']) assert.equal((await fetch(app.url + p)).status, 404, p);
 });
 
-test('khoá sau 5 lần sai, mật khẩu băm 20.000 vòng, không nằm trần trong CSDL', async t => {
+test('khoá sau 5 lần sai (taikhoan), máy chủ không giữ mật khẩu nào', async t => {
   const app = await moApp(); t.after(() => app.dong());
   for (let i = 0; i < 5; i++) await app.post({ action: 'login', username: 'admin', password: 'sai' });
   assert.match((await app.post({ action: 'login', username: 'admin', password: MK.admin })).error, /tạm khoá/);
-  const { rows } = await app.pool.query('SELECT gia_tri FROM thuoc_tinh'); const s = JSON.stringify(rows);
+  const { rows } = await app.pool.query('SELECT khoa, gia_tri FROM thuoc_tinh'); const s = JSON.stringify(rows) + JSON.stringify((await app.pool.query('SELECT o FROM dong')).rows);
   for (const m of [...Object.values(MK), ...Object.values(BM)]) assert.ok(!s.includes(m));
-  assert.equal(JSON.parse(rows[0].gia_tri).iters, 20000);
-});
-
-test('mã băm của bản cũ (100 vòng + pepper cũ) đăng nhập được', async t => {
-  const { loadAuthGs } = await import('./repo/tests/_auth-harness.mjs'); const gs = loadAuthGs();
-  const app = await moApp(); t.after(() => app.dong());
-  await app.chay((ctx) => { app.kho.tt.CRED_ktv01 = gs.props.CRED_ktv01; });
-  assert.equal((await app.post({ action: 'login', username: 'ktv01', password: MK.ktv01 })).ok, true);
+  assert.ok(!rows.some(r => /^CRED_/.test(r.khoa)), 'không có CRED_*');
 });
 
 test('ảnh giả danh bị từ chối; ảnh đã xoá không xem được, khôi phục thì xem lại được', async t => {

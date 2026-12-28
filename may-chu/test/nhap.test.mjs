@@ -30,15 +30,16 @@ test('nhập bổ sung: lần đầu, chạy lặp, thêm, sửa, trùng, thiế
   await assert.rejects(() => p.query('SELECT 1/0')); // pool còn dùng được
 });
 
-test('mật khẩu cũ trong sheet taikhoan không vào CSDL; tài khoản bị khoá ở bản cũ thì khoá ngay', async t => {
-  const app = await moApp({ seed: false }); t.after(() => app.dong());
+test('mật khẩu cũ trong sheet taikhoan không vào CSDL; khoá do taikhoan quyết, không theo sheet cũ', async t => {
+  const app = await moApp({ seed: false, nhoGiay: 0 }); t.after(() => app.dong());
   const tk = [[...TK[0], 'password_hash'], ...TK.slice(1).map(r => [...r, 'BAMCU123456'])];
   const b = bo([H]); b[0] = { ten: 'taikhoan', hang: tk }; await nhap(app.pool, b);
   assert.equal((await app.pool.query("SELECT count(*)::int n FROM dong WHERE o::text LIKE '%BAMCU%'")).rows[0].n + (await app.pool.query("SELECT count(*)::int n FROM bang WHERE cot::text LIKE '%password%'")).rows[0].n, 0);
-  await app.chay(ctx => ctx.__goi('setPassword', ['ktv01', MK.ktv01, false]));
+  await app.chay(ctx => 0);
   const { token } = await app.post({ action: 'login', username: 'ktv01', password: MK.ktv01 }); assert.ok(token);
   b[0].hang = tk.map(r => r[0] === 'ktv01' ? r.map((v, i) => i === 3 ? false : v) : r); await nhap(app.pool, b);
-  assert.match((await app.post({ action: 'list', token })).error, /disabled/);
+  assert.notEqual((await app.post({ action: 'list', token, type: 'tc_noi' })).ok, false, 'sheet cũ khoá không khoá ở máy chủ');
+  app.tk.khoa('ktv01'); assert.match((await app.post({ action: 'list', token, type: 'tc_noi' })).error, /đăng nhập lại/);
 });
 
 test('dòng của bản mới không bị đụng; xoá trên máy chủ không bị thêm lại; xử lý xung đột', async t => {
@@ -46,7 +47,7 @@ test('dòng của bản mới không bị đụng; xoá trên máy chủ không 
   const b = (h, x) => bo(h, x);
   const SO = ['id', 'Số BBHT', 'Ngày']; const so = { sobbht: [SO, ['aaaa1111', '01/07/Q5', '2026-11-09'], ['bbbb2222', '2', '2026-11-09']] };
   await nhap(p, b([H, dong('TCN-1')], so));
-  await app.chay(ctx => { for (const [u, m] of Object.entries(MK)) ctx.__goi('setPassword', [u, m, false]); });
+  await app.chay(ctx => { for (const [u, m] of Object.entries(MK)) 0; });
   const A = (await app.post({ action: 'login', username: 'admin', password: MK.admin })).token, K = (await app.post({ action: 'login', username: 'ktv01', password: MK.ktv01 })).token;
   let r = await app.post({ action: 'submit', token: K, type: 'tc_noi', client_id: 'abcdefgh1', data: { 'Tuyến đường': 'A', 'Phường': 'B', 'Tủ điều khiển': 'C', 'Số lượng': 1 } });
   assert.match(r.stt, /^TCN-\d{6}-M[0-9A-F]{4}$/);
@@ -82,7 +83,7 @@ test('dữ liệu hợp đồng chép nguyên bộ, chỉ khi đổi', async t =
   const HD = v => ({ ['HD_TomTat_v' + v]: [['Gói', 'Mã gói thầu', 'Năm', 'Mã HM', 'Tên HM', 'ĐVT', 'KL HĐ', 'Đã vào KH', 'Còn lại', 'NT luỹ kế'], ['G1', 'M', 2026, 'HM1', 'x', 'cái', 1, 0, 1, 0]], ['HD_PhuongGoi_v' + v]: [['Phường', 'Gói'], ['Bến Thành', 'G1']], ['HD_LoaiHM_v' + v]: [['Loại', 'Mã HM', 'Nhóm'], ['tc_noi', 'HM1', '']], ['HD_LienKet_v' + v]: [['Loại', 'STT', 'Gói', 'Mã HM', 'Phụ lục', 'Trạng thái', 'Tháng']] });
   await nhap(p, bo([H], HD(5))); const rev = async () => (await p.query('SELECT rev FROM phien_ban')).rows[0].rev; const r1 = await rev();
   await nhap(p, bo([H], HD(5))); assert.equal(await rev(), r1);
-  await app.chay(ctx => ctx.__goi('setPassword', ['ktv01', MK.ktv01, false])); const K = (await app.post({ action: 'login', username: 'ktv01', password: MK.ktv01 })).token;
+  await app.chay(ctx => 0); const K = (await app.post({ action: 'login', username: 'ktv01', password: MK.ktv01 })).token;
   const i = await app.post({ action: 'hd_info', token: K, phuong: 'Bến Thành', type: 'tc_noi', nam: 2026 }); assert.equal(i.has, true); assert.equal(i.hm[0].ma, 'HM1');
 });
 

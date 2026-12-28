@@ -1,11 +1,11 @@
 // Mỗi ca ứng với một lỗi chuyên gia độc lập đã tái hiện (27/12/2026).
 import test from 'node:test'; import assert from 'node:assert/strict'; import net from 'node:net'; import fs from 'node:fs'; import { spawn } from 'node:child_process';
-import { moApp, csdl, TK, MK, PNG, BM } from './_chung.mjs'; import { nhap } from '../sync/nhap.mjs';
+import { moApp, csdl, TK, MK, PNG, BM, giaTK } from './_chung.mjs'; import { nhap } from '../sync/nhap.mjs';
 const vao = async (a, u) => (await a.post({ action: 'login', username: u, password: MK[u] })).token;
 const H = ['STT', 'Tuyến đường', 'Số lượng', 'Username']; const T = '5. TCNoi';
 const S = (r, x = {}) => [{ ten: T, hang: [H, ...r] }, ...Object.entries({ taikhoan: TK, ...x }).map(([ten, hang]) => ({ ten, hang }))];
 const HD = ['Loại', 'STT', 'Năm', 'Gói', 'Gói chọn tay', 'Mã HM', 'Hệ số', 'Tên HM', 'Người chọn', 'Lúc']; const hm = (ma, s = 'TCN-1') => ['tc_noi', s, '2026', 'G1', '', ma, '1', 't', 'ktv01', ''];
-const mk = app => app.chay(ctx => { for (const [u, m] of Object.entries(MK)) ctx.__goi('setPassword', [u, m, false]); });
+const mk = app => app.chay(ctx => { for (const [u, m] of Object.entries(MK)) 0; });
 
 test('C1: chạy như container thật (tiến trình riêng) và /healthz trả lời', async t => {
   const dsn = await csdl(); fs.mkdirSync('/tmp/c1', { recursive: true }); fs.writeFileSync('/tmp/c1/d', dsn); fs.writeFileSync('/tmp/c1/s', BM.AUTH_SALT);
@@ -51,15 +51,18 @@ test('C5: đổi / bỏ hạng mục HĐ ở Sheet → một xung đột cấp n
   await app.chay(ctx => ctx.SpreadsheetApp.openById().getSheetByName('HD_ChonHM').deleteRow(2)); k = await nhap(app.pool, S(d, { HD_ChonHM: [HD, hm('HM2'), hm('HM7', 'TCN-2')] })); assert.equal(k.xungDot + k.them, 0);
 });
 test('T1–T3: phân quyền chỉ admin nhận; KTV01 không thành tài khoản mới; active trống / mất dòng thì khoá', async t => {
-  const app = await moApp({ seed: false }); t.after(() => app.dong()); const PQ = [['vaiTro', 'submit', 'manage'], ['user', true, true]]; const tk = [...TK, ['ql', 'QL', 'user', true, ''], ['xoa', 'X', 'user1', true, '']];
-  await nhap(app.pool, S([], { taikhoan: tk, 'phan quyen': PQ })); await mk(app); await app.chay(ctx => ctx.__goi('setPassword', ['ql', 'QuanLy!2026', false]));
+  const tkg = giaTK({ admin: { mk: MK.admin, vai_tro: 'admin' }, ktv01: { mk: MK.ktv01, vai_tro: 'user1', ho_ten: 'Nguyễn Văn A' }, ql: { mk: 'QuanLy!2026', vai_tro: 'user' } });
+  const app = await moApp({ seed: false, tk: tkg }); t.after(() => app.dong()); const PQ = [['vaiTro', 'submit', 'manage'], ['user', true, true]]; const tk = [...TK, ['ql', 'QL', 'user', true, ''], ['xoa', 'X', 'user1', true, '']];
+  await nhap(app.pool, S([], { taikhoan: tk, 'phan quyen': PQ })); await mk(app); await app.chay(ctx => 0);
   const Q = (await app.post({ action: 'login', username: 'ql', password: 'QuanLy!2026' })).token;
   const tk2 = [tk[0], tk[1], ['ktv01', 'Nguyễn Văn A', 'user1', '', ''], tk[3], tk[4], ['KTV01', 'Giả', 'admin', true, '']];
   await nhap(app.pool, S([], { taikhoan: tk2, 'phan quyen': [PQ[0].concat('users_manage'), PQ[1].concat(true)] }));
   assert.equal((await app.pool.query("SELECT o->3 a FROM dong WHERE khoa='xoa'")).rows[0].a, true, 'vắng 1 lượt chưa khoá');
   await nhap(app.pool, S([], { taikhoan: tk2 }));
   const l = await app.post({ action: 'xd_list', token: Q }); const pq = l.items.find(x => x.bang === 'phan quyen'); assert.match((await app.post({ action: 'xd_xu_ly', token: Q, ...pq, chon: 'sheet' })).error, /Chỉ admin/);
-  assert.equal((await app.post({ action: 'login', username: 'KTV01', password: MK.ktv01 })).ok, false); assert.match((await app.post({ action: 'login', username: 'ktv01', password: MK.ktv01 })).error, /khoá/);
+  // Bản máy chủ: tài khoản + vai trò chỉ lấy từ taikhoan; dòng 'KTV01 admin' / active trống ở Sheet không cấp quyền, không khoá
+  const kv = await app.post({ action: 'login', username: 'KTV01', password: MK.ktv01 }); assert.equal(kv.ok, true); assert.equal(kv.role, 'user1');
+  assert.match((await app.post({ action: 'xd_list', token: kv.token })).error, /không có quyền/);
   assert.equal((await app.pool.query("SELECT o->3 a FROM dong WHERE khoa='xoa'")).rows[0].a, false);
 });
 test('T4–T5: Sheet đổi rồi trả lại → đóng mục chờ; STT trùng, sắp xếp lại không sinh xung đột giả, không ghi đè', async t => {

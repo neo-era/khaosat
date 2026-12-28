@@ -1,10 +1,10 @@
 // Máy chủ thử (thay Caddy): tĩnh + /api + /anh, cùng CSP với bản thật.
 import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path'; import os from 'node:os';
-import { taoApp } from '../server/app.mjs'; import { csdl, BM, MK, TK, tieuDe } from './_chung.mjs'; import { nhap } from '../sync/nhap.mjs';
+import { taoApp } from '../server/app.mjs'; import { csdl, BM, MK, TK, tieuDe, taoTK } from './_chung.mjs'; import { nhap } from '../sync/nhap.mjs';
 const P = 8790, goc = 'http://localhost:' + P, D = path.resolve('dist');
 export const CSP = fs.readFileSync('deploy/Caddyfile.kehoach', 'utf8').match(/Content-Security-Policy "([^"]+)"/)[1];
-const app = await taoApp({ dsn: await csdl(), biMat: BM, goc, thuMucAnh: fs.mkdtempSync(path.join(os.tmpdir(), 'a')), nhatKy: console.error });
-await app.chay(ctx => { const ss = ctx.SpreadsheetApp.openById(); const t = (n, r) => { const s = ss.insertSheet(n); r.forEach(x => s.appendRow(x)); }; t('taikhoan', TK); tieuDe(ctx).forEach(([n, h]) => t(n, [h])); for (const [u, p] of Object.entries(MK)) ctx.__goi('setPassword', [u, p, false]); });
+const app = await taoApp({ dsn: await csdl(), biMat: BM, goc, thuMucAnh: fs.mkdtempSync(path.join(os.tmpdir(), 'a')), nhatKy: console.error, tk: taoTK() });
+await app.chay(ctx => { const ss = ctx.SpreadsheetApp.openById(); const t = (n, r) => { const s = ss.insertSheet(n); r.forEach(x => s.appendRow(x)); }; t('taikhoan', TK); tieuDe(ctx).forEach(([n, h]) => t(n, [h])); });
 const H = ['STT', 'ngày khảo sát', 'Tuyến đường', 'Phường', 'Tủ điều khiển', 'Số lượng', 'Username', 'Submitted At'];
 const dg = n => ['TCN-261101-A1B2', new Date('2026-11-01T02:00:00Z'), 'Nguyễn Huệ', 'Phường Sài Gòn', 'PE02', n, 'ktv01', '2026-11-01T02:00:00.000Z'];
 await nhap(app.pool, [{ ten: '5. TCNoi', hang: [H, dg(4)] }]); await nhap(app.pool, [{ ten: '5. TCNoi', hang: [H, dg(6)] }]);

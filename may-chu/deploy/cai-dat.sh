@@ -11,7 +11,8 @@ P_APP=$(openssl rand -hex 24); P_SYNC=$(openssl rand -hex 24)
 bm kehoach_db_app "postgres://kehoach_app:$P_APP@postgres-apps:5432/kehoach"
 bm kehoach_db_sync "postgres://kehoach_sync:$P_SYNC@postgres-apps:5432/kehoach"
 bm kehoach_auth_salt "$(openssl rand -hex 32)"
-bm kehoach_pwd_pepper "$(openssl rand -hex 32)"      # thay bằng PWD_PEPPER cũ NẾU chuyển mật khẩu cũ
+# Tài khoản dùng chung taikhoan.lavipco.com: không còn PWD_PEPPER; cần khoá app do deploy-ls.sh sinh (docs/accounts-tich-hop.md mục 2)
+[ -s secrets/acc_apps/acc_app_kehoach_key ] || { echo "Thiếu secrets/acc_apps/acc_app_kehoach_key — chạy deploy-ls.sh (ACC_APPS có kehoach)"; exit 1; }
 for f in kehoach_google_sa kehoach_sheet_id kehoach_smtp; do [ -e secrets/$f ] || { : > secrets/$f; chown 1000:1000 secrets/$f; chmod 400 secrets/$f; }; done
 mk() { sed -E 's#.*://[^:]+:([^@]+)@.*#\1#' "secrets/$1"; }
 PG="$DC exec -T postgres-apps psql -U postgres -v ON_ERROR_STOP=1 -q"
@@ -23,6 +24,8 @@ printf 'REVOKE CONNECT ON DATABASE kehoach FROM PUBLIC; GRANT CONNECT ON DATABAS
 cat apps/kehoach/server/schema.sql apps/kehoach/deploy/quyen.sql | $PG -1 -d kehoach
 $DC config -q
 cp apps/kehoach/deploy/kehoach-sao-luu.{service,timer} /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now kehoach-sao-luu.timer
-$DC up -d --build kehoach </dev/null
+# chỉ dựng + khởi động lại kehoach, không đụng service khác
+$DC build kehoach </dev/null
+$DC up -d --no-deps kehoach </dev/null
 for i in $(seq 45); do sleep 2; [ "$(docker inspect -f '{{.State.Health.Status}}' "$($DC ps -q kehoach)")" = healthy ] && { echo "OK kehoach $KEHOACH_SHA"; exit 0; }; done
 $DC logs --tail 30 kehoach </dev/null; exit 1

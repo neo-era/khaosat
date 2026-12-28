@@ -5,7 +5,7 @@ test('trạng thái, Trình Sở, xoá mềm ở bản cũ tự sang; máy chủ
   const H = ['STT', 'Tuyến đường', 'Số lượng', 'Username', 'Submitted At', 'Deleted At', 'Trạng thái xử lý', 'Trình Sở', 'Cập nhật trạng thái']; const d = (s, x = {}) => H.map(h => ({ STT: s, 'Tuyến đường': 'A', 'Số lượng': 1, Username: 'ktv01', 'Submitted At': '2026-11-09T01:15:00.000Z', 'Trạng thái xử lý': 'Chờ thiết kế', ...x })[h] ?? '');
   const PQ = [['vaiTro', 'submit', 'manage'], ['admin', true, true], ['user1', true, false]], NM = [['email', 'enabled', 'only_types'], ['a@b.vn', true, '']];
   const S = (r, tk = TK, pq = PQ, nm = NM) => [{ ten: '5. TCNoi', hang: [H, ...r] }, { ten: 'taikhoan', hang: tk }, { ten: 'phan quyen', hang: pq }, { ten: 'notification_targets', hang: nm }];
-  await nhap(app.pool, S([d('T1'), d('T2'), d('T3')]), o); await app.chay(ctx => ctx.__goi('setPassword', ['admin', MK.admin, false]));
+  await nhap(app.pool, S([d('T1'), d('T2'), d('T3')]), o); await app.chay(ctx => 0);
   const A = (await app.post({ action: 'login', username: 'admin', password: MK.admin })).token, xem = async s => (await app.post({ action: 'list', token: A, type: 'tc_noi', stt: s, includeDeleted: true })).rows[0];
   assert.equal((await app.post({ action: 'set_status', token: A, type: 'tc_noi', stt: 'T2', status: 'Đã thiết kế' })).ok, true);
   const moi = [d('T1', { 'Trạng thái xử lý': 'Nghiệm thu', 'Trình Sở': 'Trình Sở' }), d('T2', { 'Trạng thái xử lý': 'Đã thi công' }), d('T3', { 'Deleted At': new Date('2026-12-01T01:00:00Z') })];
@@ -21,7 +21,7 @@ const H0 = ['STT', 'Tuyến đường', 'Số lượng', 'Username']; const T0 =
 const X = (h, r) => [{ ten: 'taikhoan', hang: TK }, { ten: T0, hang: [h, ...r] }]; const dg = (s, v, a = 'A') => [s, a, v, 'ktv01'];
 const sl = async (p, k) => (await p.query("SELECT o->2 v FROM dong WHERE bang=$1 AND khoa=$2", [T0, k])).rows[0]?.v;
 const cho = async p => (await p.query("SELECT loai FROM sheet_xung_dot WHERE trang_thai='cho'")).rows.map(r => r.loai);
-const vaoA = async app => { await app.chay(ctx => ctx.__goi('setPassword', ['admin', MK.admin, false])); return (await app.post({ action: 'login', username: 'admin', password: MK.admin })).token; };
+const vaoA = async app => { await app.chay(ctx => 0); return (await app.post({ action: 'login', username: 'admin', password: MK.admin })).token; };
 
 test('V1: đổi tên cột ở Sheet không làm trắng số liệu; trả tên cột thì nhập tiếp; cố ý bỏ cột thì admin cho phép, số cũ vẫn còn', async t => {
   const app = await moApp({ seed: false }); t.after(() => app.dong()); const p = app.pool; await nhap(p, X(H0, [dg('A1', 3), dg('A2', 4)]), O); const H1 = ['STT', 'Tuyến đường', 'SL', 'Username'];
@@ -42,7 +42,7 @@ test('V2: ô lỗi không ghi đè số liệu, không sinh bản ghi rác', asy
 });
 test('V3: gửi form làm thêm cột không biến dòng cũ thành "đã sửa trên máy chủ"', async t => {
   const app = await moApp({ seed: false }); t.after(() => app.dong()); const p = app.pool; const H = ['STT', 'Tuyến đường', 'Số lượng', 'Username', ...Array.from({ length: 30 }, (_, i) => 'C' + i)]; const r = v => H.map((_, i) => ['A1', 'A', v, 'ktv01'][i] ?? 'x');
-  await nhap(p, X(H, [r(1)]), O); await app.chay(ctx => ctx.__goi('setPassword', ['ktv01', MK.ktv01, false])); const K = (await app.post({ action: 'login', username: 'ktv01', password: MK.ktv01 })).token;
+  await nhap(p, X(H, [r(1)]), O); await app.chay(ctx => 0); const K = (await app.post({ action: 'login', username: 'ktv01', password: MK.ktv01 })).token;
   const g = await app.post({ action: 'submit', token: K, type: 'tc_noi', client_id: 'v3v3v3v3v3', data: { 'Tuyến đường': 'B', 'Phường': 'C', 'Tủ điều khiển': 'D', 'Số lượng': 2, 'Trình Sở': 'Trình Sở' } }); assert.ok(g.ok);
   assert.ok((await p.query('SELECT cot FROM bang WHERE ten=$1', [T0])).rows[0].cot.includes('Trình Sở')); assert.equal((await p.query("SELECT sua_luc FROM dong WHERE khoa='A1'")).rows[0].sua_luc, null);
   const k = await nhap(p, X(H, [r(7)]), O); assert.deepEqual([k.capNhat, k.xungDot, await sl(p, 'A1')], [1, 0, 7]);
