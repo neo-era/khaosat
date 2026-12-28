@@ -24,7 +24,7 @@ export const TAIKHOAN = 'https://taikhoan.lavipco.com';
 export const laTokenTK = t => typeof t === 'string' && /^(hd\.)?v1\.[A-Za-z0-9_-]{10,600}\.[A-Za-z0-9_-]{43}$/.test(t);
 const HET = 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại';
 
-export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY, '../nguon/Code.gs'), DateLop, nhatKy = () => {}, guiMail = true, tk, nhoGiay = 20 }) {
+export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY, '../nguon/Code.gs'), DateLop, nhatKy = () => {}, guiMail = true, tk, nhoGiay = 10 }) {
   // Tài khoản dùng chung: đăng nhập + kiểm phiên đều hỏi taikhoan (API nội bộ accounts-admin:3101), app không giữ mật khẩu
   tk ||= tkLib.createClient({ app: 'kehoach', keyFile: process.env.TAIKHOAN_APP_KEY_FILE || '/run/secrets/acc_app_kehoach_key' });
   if (!biMat?.AUTH_SALT || biMat.AUTH_SALT.length < 32) throw new Error('Thiếu AUTH_SALT (≥ 32 ký tự)');
@@ -140,7 +140,7 @@ export async function taoApp({ dsn, biMat, goc, thuMucAnh, nguon = path.join(DAY
     }
   };
 
-  // ===== Phiên taikhoan: whoami ở mỗi yêu cầu cần quyền, nhớ tối đa nhoGiay giây (tài liệu cho phép ≤ 60) =====
+  // ===== Phiên taikhoan: whoami ở mỗi yêu cầu cần quyền, nhớ tối đa nhoGiay giây (mặc định 10) (tài liệu cho phép ≤ 60) =====
   const bay = () => (DateLop || Date).now();
   const nho = new Map(), hanTK = new Map();
   const ghiHan = (t, giay, nhoMay) => { if (hanTK.size > 5000) hanTK.clear(); hanTK.set(t, { het: bay() + Math.max(60, Number(giay) || 0) * 1000, nho: nhoMay === true }); };
